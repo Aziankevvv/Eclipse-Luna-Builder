@@ -287,7 +287,7 @@ local function help()
  print("luna_fleet_host setup PREFIX ID1 ID2 ... ID8")
  print("luna_fleet_host positions | stores | run | status")
  print("luna_fleet_host parkbase X Y Z (before first start)")
- print("Dashboard S=start all P=pause all R=refresh.")
+ print("Dashboard S=start all P=pause all R=refresh; 1-8 details; 0 dock.")
  print("Never release a lease manually while its Turtle is away.")
 end
 if cmd=="help"then help();return end
@@ -368,6 +368,9 @@ local function onMessage(id,m)
    if not queued[id]then queue[#queue+1]=id;queued[id]=os.clock()else queued[id]=os.clock()end
    while queue[1]and os.clock()-(queued[queue[1]]or 0)>20 do removeQueue(queue[1])end
    if queue[1]==id then
+    -- Do not dispatch a new worker toward an unloaded/disconnected chest.
+    local accessible=pcall(M.list,S.pickup)
+    if not accessible then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Shared chest unavailable; waiting for network"});return end
     removeQueue(id);S.lease={id=id,serial=serial};S.supply=nil;persist()
    end
   elseif S.lease.id~=id then
@@ -413,6 +416,7 @@ local function onMessage(id,m)
   end
  end
 end
+local selectedID=nil
 local mon=peripheral.find("monitor");if mon then pcall(mon.setTextScale,1)end
 local function draw(t)
  local w,h=t.getSize()
@@ -431,35 +435,42 @@ local function draw(t)
   local p=S.reports[id]or{};local online=lastSeen[id]and os.clock()-lastSeen[id]<10
   row(i+4,("%d [%d] %s %d/%d"):format(i,id,online and(p.pickupVersion==2 and(p.status or "READY")or"UPDATE NEEDED")or"OFFLINE",p.done or 0,p.total or 0),online and(p.status=="BLOCKED"and colors.red or colors.cyan)or colors.orange)
  end
- local p=S.lease and S.reports[S.lease.id]
- if p and p.detail then
+ local detailID=selectedID or(S.lease and S.lease.id)
+ local p=detailID and S.reports[detailID]
+ if p then
   local y=S.count+5
-  if y<=h-2 then row(y," Dock worker GPS: "..C.pos(p.pos),colors.lightGray);y=y+1 end
-  local detail=tostring(p.detail);while #detail>0 and y<=h-2 do row(y,detail:sub(1,w),p.status=="BLOCKED"and colors.red or colors.yellow);detail=detail:sub(w+1);y=y+1 end
+  if y<=h-2 then row(y," Turtle "..detailID.." GPS: "..C.pos(p.pos),colors.lightGray);y=y+1 end
+  local detail=tostring(p.detail or p.status or "");while #detail>0 and y<=h-2 do row(y,detail:sub(1,w),p.status=="BLOCKED"and colors.red or colors.yellow);detail=detail:sub(w+1);y=y+1 end
  end
  row(h-1," [S] START ALL  [P] PAUSE ALL  [R] STATUS",colors.white,colors.blue)
- row(h," One shared dock | GPS sector isolation",colors.lightGray)
+ row(h," [1-8] WORKER DETAILS  [0] DOCK DETAILS",colors.lightGray)
 end
 local function refresh()draw(term);if mon then pcall(draw,mon)end end
 local function all(action)for _,id in ipairs(S.ids)do reply(id,{kind="command",action=action})end end
-local function receive()
- while true do
-  local id,m=rednet.receive(C.proto)
-  if indexOf(id)and type(m)=="table"then
-   local ok,err=pcall(onMessage,id,m)
-   if not ok then
-    local kind=({lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
-    if kind then reply(id,{kind=kind,serial=m.serial,status="ERROR",detail=tostring(err)})end
-   end
+local function handleMessage(id,m)
+ if not indexOf(id)or type(m)~="table"then return end
+ local ok,err=pcall(onMessage,id,m)
+ if not ok then
+  local kind=({lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  if kind then
+   local msg=tostring(err)
+   -- The saved PREP/FILL/READY phases and the physical stage remain the
+   -- source of truth. If only reading the shared chest failed, retry the same
+   -- operation after it reconnects. Never clear or bypass the exclusive lease.
+   local transient=m.kind~="recover"and msg:find("Cannot list "..S.pickup,1,true)~=nil
+   reply(id,{kind=kind,serial=m.serial,status=transient and"WAIT"or"ERROR",detail=transient and("Shared chest unavailable: "..S.pickup.."; retrying")or msg})
   end
  end
 end
+local function receive()
+ while true do local id,m=rednet.receive(C.proto);handleMessage(id,m)end
+end
 local function controls()
  while true do local e,a,x,y=os.pullEvent()
-  if e=="char"then a=a:lower();if a=="s"then all("start")elseif a=="p"then all("pause")elseif a=="r"then all("status")end
-  elseif e=="monitor_touch"and mon then local _,h=mon.getSize();if y==h-1 then if x<=16 then all("start")elseif x<=30 then all("pause")else all("status")end end end
+  if e=="char"then a=a:lower();if a=="s"then all("start")elseif a=="p"then all("pause")elseif a=="r"then all("status")elseif a=="0"then selectedID=nil;refresh()elseif tonumber(a)and S.ids[tonumber(a)]then selectedID=S.ids[tonumber(a)];refresh()end
+  elseif e=="monitor_touch"and mon then local _,h=mon.getSize();if y==h-1 then if x<=16 then all("start")elseif x<=30 then all("pause")else all("status")end elseif y>=5 and y<=4+S.count then selectedID=S.ids[y-4];refresh()end end
  end
 end
 local function timer()while true do refresh();all("status");sleep(2)end end
-if rawget(_G,"LUNA_FLEET_TEST")then return {onMessage=onMessage,state=function()return S end}end
+if rawget(_G,"LUNA_FLEET_TEST")then return {onMessage=handleMessage,state=function()return S end}end
 parallel.waitForAny(receive,controls,timer)

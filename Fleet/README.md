@@ -95,3 +95,7 @@ luna_fleet_worker recover
 ```
 
 The program verifies ownership, GPS, all cargo, and the saved manifest; it returns its inventory into the same chest and resets only the pending material staging phase. The construction cursor, completed blocks, fleet registration, and lease remain intact. If the chest is full, or an unknown cargo item is present, recovery stops without deleting anything. After RECOVERED, reboot the updated workers and press S to resume.
+
+## Temporary dock disconnects
+
+The host now waits rather than blocking on a temporary failure to read the shared dock. It never grants a new transit lease while the chest is disconnected, and it retains an existing lease until physical pickup/release verification succeeds. Reconnection alone does not replace chunk loading: the GPS hosts, wired storage network, all travelled chunks and the shared chest still need to remain loaded. Press keys 1–8 or touch a worker row on the dashboard for its latest GPS position and detailed status; 0 restores dock-owner details.
