@@ -1,0 +1,18 @@
+﻿Block (Deutsch);Block (English);Item-ID@Meta;Anzahl;Volle Stacks;Rest;Stacks inkl. Rest;Empfehlung +5% (Stück)
+Quarzblock;Block of Quartz;minecraft:quartz_block@0;38345;599;9;600;40263
+Grauer Beton;Gray Concrete;minecraft:concrete@7;23889;373;17;374;25084
+Blauer Beton;Blue Concrete;minecraft:concrete@11;15312;239;16;240;16078
+Blaues Glas;Blue Stained Glass;minecraft:stained_glass@11;14936;233;24;234;15683
+Cyanfarbenes Glas;Cyan Stained Glass;minecraft:stained_glass@9;12052;188;20;189;12655
+Quarzsäule;Pillar Quartz Block;minecraft:quartz_block@2;7697;120;17;121;8082
+Seelaterne;Sea Lantern;minecraft:sea_lantern@0;6360;99;24;100;6678
+Hellgrauer Beton;Light Gray Concrete;minecraft:concrete@8;4607;71;63;72;4838
+Violettes Glas;Purple Stained Glass;minecraft:stained_glass@10;3792;59;16;60;3982
+Glas;Glass;minecraft:glass@0;2800;43;48;44;2940
+Hellblaues Glas;Light Blue Stained Glass;minecraft:stained_glass@3;1520;23;48;24;1596
+Schwarzes Glas;Black Stained Glass;minecraft:stained_glass@15;1156;18;4;19;1214
+Schwarzer Beton;Black Concrete;minecraft:concrete@15;833;13;1;14;875
+Goldblock;Block of Gold;minecraft:gold_block@0;788;12;20;13;828
+Cyanfarbener Beton;Cyan Concrete;minecraft:concrete@9;691;10;51;11;726
+Gemeißelter Quarzblock;Chiseled Quartz Block;minecraft:quartz_block@1;470;7;22;8;494
+TOTAL;;;135248;;;2123;142016

@@ -1,0 +1,18 @@
+Relative to build origin (X,Y,Z); chests at X-4, Y, Z+offset. Turtle flies above.
+01: X-4 Y Z+00 | Schwarzer Beton | minecraft:concrete@15 | 833 (+5%: 875)
+02: X-4 Y Z+02 | Grauer Beton | minecraft:concrete@7 | 23889 (+5%: 25084)
+03: X-4 Y Z+04 | Gemeißelter Quarzblock | minecraft:quartz_block@1 | 470 (+5%: 494)
+04: X-4 Y Z+06 | Cyanfarbenes Glas | minecraft:stained_glass@9 | 12052 (+5%: 12655)
+05: X-4 Y Z+08 | Blaues Glas | minecraft:stained_glass@11 | 14936 (+5%: 15683)
+06: X-4 Y Z+10 | Glas | minecraft:glass@0 | 2800 (+5%: 2940)
+07: X-4 Y Z+12 | Goldblock | minecraft:gold_block@0 | 788 (+5%: 828)
+08: X-4 Y Z+14 | Seelaterne | minecraft:sea_lantern@0 | 6360 (+5%: 6678)
+09: X-4 Y Z+16 | Blauer Beton | minecraft:concrete@11 | 15312 (+5%: 16078)
+10: X-4 Y Z+18 | Quarzsäule | minecraft:quartz_block@2 | 7697 (+5%: 8082)
+11: X-4 Y Z+20 | Quarzblock | minecraft:quartz_block@0 | 38345 (+5%: 40263)
+12: X-4 Y Z+22 | Hellgrauer Beton | minecraft:concrete@8 | 4607 (+5%: 4838)
+13: X-4 Y Z+24 | Hellblaues Glas | minecraft:stained_glass@3 | 1520 (+5%: 1596)
+14: X-4 Y Z+26 | Schwarzes Glas | minecraft:stained_glass@15 | 1156 (+5%: 1214)
+15: X-4 Y Z+28 | Cyanfarbener Beton | minecraft:concrete@9 | 691 (+5%: 726)
+16: X-4 Y Z+30 | Violettes Glas | minecraft:stained_glass@10 | 3792 (+5%: 3982)
+FUEL: X-4 Y Z+32 | Coal or charcoal, optionally coal blocks
