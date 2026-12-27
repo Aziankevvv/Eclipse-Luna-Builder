@@ -106,3 +106,13 @@ Press D or tap **RETURN** on the host / **D DEPOT** on the pocket. The request i
 ## Start/pause synchronization
 
 A paused or blocked worker keeps polling the host. A durable, increasing control revision accompanies host responses, so a missed START broadcast is recovered automatically and delayed PAUSE messages cannot override a newer START. Transient movement blocks, temporary GPS unavailability and temporary shared-chest offline errors retry on the affected worker after two seconds, only while the host is running. Incorrect blocks, inventory mismatches, uncertain placement results and invalid checkpoints remain blocked until an explicit start after investigation. Previous compatible workers receive a throttled start reminder while reporting PAUSED. Update the host and workers without resetting state; the pocket program is unchanged.
+
+
+## CC:Tweaked 1.89.2 update compatibility
+
+The worker release uses a compact base64 representation of the exact same
+blueprint, and intentionally has no final newline so an older text-mode updater
+can install it without the legacy line-ending readback failure. Future updates
+use binary file reads and writes with exact length and checksum verification.
+If an earlier update left a staging file, retry the same host updateworkers
+command; the updater replaces only its own staging file. Keep all checkpoints.
