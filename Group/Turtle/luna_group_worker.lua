@@ -1319,9 +1319,11 @@ local function handoffReturn()
   S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At park, waiting for group",true);return true
  end
 end
-local function loadPhase(cleanup)
+local function loadPhase(cleanup,loadJob)
+ loadJob=loadJob or S.job
  if S.loadCompletedSerial==S.serial then return end
- if not S.load then S.load={phase="IN"};save("WAITING DOCK","Waiting to load group wave",true)end
+ if S.load then assert(not S.load.job or S.load.job==loadJob,"Saved dock manifest belongs to another wave")end
+ if not S.load then S.load={phase="IN",job=loadJob};save("WAITING DOCK","Waiting to load group wave",true)end
  if S.load.phase=="HANDOFF"or S.load.phase=="HANDOFF_RETURN"then assert(D.handoff,"Split dock checkpoint missing");handoffReturn();return end
  if S.load.phase=="RELEASE"then
   assert(request("release",{serial=S.serial}).status=="OK");S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At group park",true);return
@@ -1341,7 +1343,7 @@ local function loadPhase(cleanup)
   local reach=(D.slot and 32 or 0)+math.abs(P.y-dockFlight)+math.abs(D.y-dockFlight)+math.abs(P.x-D.x)+math.abs(P.z-D.z)
   assert(fuel()>=reach,"Insufficient fuel to reach dock")
   if grant.pipeline and not cleanup and eq(P,park) and not next(counts())then
-   local need=cloneNeed(jobs[S.job].need);local required=cost(S.job)
+   local need=cloneNeed(jobs[loadJob].need);local required=cost(loadJob)
    if fuel()~=math.huge then
     local target=math.min(turtle.getFuelLimit(),math.max(6000,required+500))
     local n=math.max(0,math.ceil((target-fuel()+reach)/800));assert(n<=64,"Wave fuel exceeds one stack")
@@ -1354,8 +1356,8 @@ local function loadPhase(cleanup)
   end
   if S.load.phase=="IN"then
   travelDock();burn();returnItems()
-  local need=cleanup and{}or cloneNeed(jobs[S.job].need)
-  local required=cost(cleanup and nil or S.job)
+  local need=cleanup and{}or cloneNeed(jobs[loadJob].need)
+  local required=cost(cleanup and nil or loadJob)
   if not cleanup and fuel()~=math.huge then
    local target=math.min(turtle.getFuelLimit(),math.max(6000,required+500))
    local n=math.max(0,math.ceil((target-fuel())/800));assert(n<=64,"Wave fuel exceeds one stack")
@@ -1432,20 +1434,87 @@ local function pacedTravel(p)
  end
  checkGPS();S.paceTravel={serial=S.serial,progress=length};save("MOVE64","Cruise endpoint verified",true)
 end
+local function earlyReturn(job)
+ local nextJob=job+1;local cleanup=nextJob>#G.jobs
+ local e=S.earlyReturn
+ if not e or e.serial~=S.serial then
+  assert(jobs[job].n==S.cursor,"Cannot return before all assigned blocks are built")
+  e={serial=S.serial,job=job,phase="REQUEST"};S.earlyReturn=e;save("RETURNING","Build finished; requesting independent return",true)
+ end
+ assert(e.job==job and e.serial==S.serial,"Saved independent return belongs to another wave")
+ local function stage(name,detail)e.phase=name;save("RETURNING",detail,true)end
+ if e.phase=="REQUEST"then
+  checkGPS();local reply=request("early_route",{serial=S.serial,pos=P})
+  if reply.status=="PARKED"then assert(eq(P,park),"Host says parked, GPS differs");stage("LOAD","At depot; preparing next wave")
+  else
+   assert(reply.status=="GRANTED","Wrong return grant")
+   local f=reply.route;assert(f and f.serial==S.serial and eq(f.from,P)and eq(f.park,park)and C.integer(f.y)and f.y<=255 and f.y>math.max(O.y+64,flight) and (f.axis=="x"or f.axis=="z"),"Invalid reserved return route")
+   e.route=f;stage("ASCEND","Reserved independent return lane Y"..f.y)
+  end
+ end
+ local f=e.route
+ local function between(v,a,b)return v>=math.min(a,b)and v<=math.max(a,b)end
+ if e.phase=="ASCEND"then
+  assert(P.x==f.from.x and P.z==f.from.z and between(P.y,f.from.y,f.y),"Outside return ascent")
+  vertical(f.y);checkGPS();stage("FIRST","Flying independently to depot")
+ end
+ if e.phase=="FIRST"then
+  assert(P.y==f.y,"Wrong independent return altitude")
+  if f.axis=="x"then assert(P.z==f.from.z and between(P.x,f.from.x,park.x),"Outside first return leg");horiz(park.x,P.z)
+  else assert(P.x==f.from.x and between(P.z,f.from.z,park.z),"Outside first return leg");horiz(P.x,park.z)end
+  checkGPS();stage("SECOND","Second return leg")
+ end
+ if e.phase=="SECOND"then
+  assert(P.y==f.y,"Wrong independent return altitude")
+  if f.axis=="x"then assert(P.x==park.x and between(P.z,f.from.z,park.z),"Outside second return leg")
+  else assert(P.z==park.z and between(P.x,f.from.x,park.x),"Outside second return leg")end
+  horiz(park.x,park.z);checkGPS();stage("DESCEND","Returning to assigned park")
+ end
+ if e.phase=="DESCEND"then
+  assert(P.x==park.x and P.z==park.z and between(P.y,park.y,f.y),"Outside return descent")
+  vertical(park.y);checkGPS();stage("AT_PARK","At depot; releasing flight lane")
+ end
+ if e.phase=="AT_PARK"then
+  checkGPS();assert(request("early_park",{serial=S.serial,pos=P}).status=="OK")
+  stage("LOAD","At depot; preparing next wave")
+ end
+ if e.phase=="LOAD"then
+  local q=jobs[nextJob]
+  if not S.load and (cleanup or q.n==0)and not next(counts())and eq(P,park)and S.loadCompletedSerial~=S.serial then
+   checkGPS();assert(request("skipload",{serial=S.serial,pos=P}).status=="OK");S.loadCompletedSerial=S.serial;save("LOADED","No cargo required",true)
+  else loadPhase(cleanup,nextJob)end
+  checkGPS();assert(eq(P,park),"Refill must end at park")
+  manifest(cleanup and{}or q.need,counts(),{})
+  assert(request("early_ready",{serial=S.serial,pos=P,nextJob=nextJob}).status=="OK")
+  S.preloadedJob=nextJob;e.phase="READY";save("LOADED","Next wave loaded; waiting for group",true)
+ end
+ assert(e.phase=="READY","Unknown independent return checkpoint")
+end
+local function usePreloaded(job,cleanup)
+ if S.preloadedJob~=job then return false end
+ -- Recheck actual contents after any pause, restart or manual changes.
+ -- If they no longer match, the normal dock pipeline safely refills.
+ local q=jobs[job];local ok=pcall(manifest,cleanup and{}or q.need,counts(),{})
+ if not ok then S.preloadedJob=nil;save("READY","Cargo changed; loading normally",true);return false end
+ assert(eq(P,park));checkGPS()
+ assert(request("skipload",{serial=S.serial,pos=P,preloaded=true}).status=="OK")
+ S.loadCompletedSerial=S.serial;save("LOADED","Next wave cargo verified",true);return true
+end
 local function doPhase(p)
  local kind=p.phase;local job=p.job
  if p.cohort and G.cohort64(S.index)~=p.cohort then return end
  -- Empty helpers do not occupy live flight columns. Once loaded or
  -- cleared they remain at their own depot park, acknowledging each phase.
- if S.expandFrom and job>=S.expandFrom and jobs[job]and jobs[job].n==0 and kind~="LOAD"and kind~="CLEANUP"and kind~="RELOCATE"then
+ if S.expandFrom and job>=S.expandFrom and jobs[job]and jobs[job].n==0 and kind~="LOAD"and kind~="CLEANUP"and kind~="RELOCATE"and not(kind=="BUILD"and p.earlyBuild)then
   if not eq(P,park)and deferParkCorrection(p)then return end
   assert(eq(P,park),"Idle worker must remain at depot");checkGPS();return
  end
  if kind=="LOAD"then
+  if usePreloaded(job,false)then return end
   if job>G.legacyJobs and jobs[job].n==0 and not S.load and not next(counts())and eq(P,park)then
    checkGPS();assert(request("skipload",{serial=S.serial,pos=P}).status=="OK");S.loadCompletedSerial=S.serial;save("LOADED","No assigned blocks; staying at park",true)
   else loadPhase(false)end
- elseif kind=="CLEANUP"then loadPhase(true)
+ elseif kind=="CLEANUP"then if not usePreloaded(job,true)then loadPhase(true)end
  elseif kind=="RELOCATE"then
   local y=C.integer(p.parkY);assert(y and y>=D.y+2 and y<=O.y+64,"Invalid park height")
   assert(P.x==park.x and P.z==park.z,"Relocate only above assigned park")
@@ -1509,7 +1578,7 @@ local function doPhase(p)
   if (P.x~=park.x or P.z~=park.z)and deferParkCorrection(p)then return end
   assert(P.x==park.x and P.z==park.z,"Not above park");vertical(park.y);checkGPS()
  elseif kind=="BUILD"then
-  local q=jobs[job];if q.n==0 then return end
+  local q=jobs[job];if q.n==0 then if p.earlyBuild then earlyReturn(job)end;return end
   local lo,hi,zlo,zhi=G.areaFor(O,job,S.index,S.balanceFrom,S.expandFrom,S.fleetSize,S.expand64From)
   assert(lo,"Missing work rectangle")
   while S.cursor<q.n do
@@ -1536,6 +1605,7 @@ local function doPhase(p)
    S.cursor=S.cursor+1;S.done=S.done+1;S.pos=P;S.status="BUILDING";S.detail=B.palette[k].label;C.save(base,S);send(false)
    if S.cursor%128==0 then checkGPS()end
   end
+  if p.earlyBuild then earlyReturn(job)end
  else error("Unknown group phase "..tostring(kind),0)end
 end
 -- Explicit recovery of paused partial load, while occupying the shared dock.
@@ -1628,7 +1698,7 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1,parkFixCap=1,paceCap=1,handoffCap=1,fullCap=1},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1,parkFixCap=1,paceCap=1,handoffCap=1,fullCap=1,earlyCap=1},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="PARK_CHECK"and not pauseRequested then
@@ -1706,7 +1776,7 @@ local function loop()
      assert(poll.serial>=S.serial,"Host phase moved backwards")
      if poll.serial>S.serial then
       assert(S.stageDone,"Previous phase was not committed")
-      if S.job~=poll.job then S.job=poll.job;S.cursor=0 end
+      if S.job~=poll.job then S.job=poll.job;S.cursor=0;S.earlyReturn=nil end
       S.serial=poll.serial;S.stageDone=false;save("READY",poll.phase,true)
      end
      if not S.stageDone then

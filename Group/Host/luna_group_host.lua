@@ -1496,6 +1496,14 @@ if S.expand64From and not S.fullFrom and not S.complete and S.job<G.legacyJobs t
  S.fullFrom=S.job+1;persist()
 end
 if S.fullFrom then G.activateFull(S.fullFrom)end
+-- Never change an already started wave; enable independent return only
+-- for a future full-load 5x5 wave. Its BUILD phase includes return and refill.
+if S.fullFrom and S.docks and #S.docks==16 and not S.earlyFrom and not S.complete then
+ S.earlyFrom=math.max(G.legacyJobs+1,S.job+1);persist()
+end
+S.earlyFlights=S.earlyFlights or {};S.earlyParked=S.earlyParked or {};S.earlyPrepared=S.earlyPrepared or {}
+local function earlyEnabled()return S.earlyFrom and S.job>=S.earlyFrom and S.job<=#G.jobs and S.docks and #S.docks==16 end
+
 
 local function handoffEnabled()return S.docks and #S.docks==16 and S.handoffFrom and S.job>=S.handoffFrom end
 local function activeRowsFrom()
@@ -1548,19 +1556,43 @@ end
 -- Reports from an unfinished audit are safe to refresh on reboot. Retain the
 -- exclusive relocation lease (if any) until the same worker verifies arrival.
 if S.parkAudit then S.parkAudit.seen={};S.parkAudit.verified={} end
+-- Independent returns travel strictly above the highest active build
+-- detour lane (<=253), up to Y255. Reserve complete axis-aligned paths,
+-- including ascent and descent, with a calibration-probe safety margin.
+local function returnSegments(from,park,y,axis)
+ local a={x=from.x,y=y,z=from.z};local b={x=axis=="x"and park.x or from.x,y=y,z=axis=="z"and park.z or from.z}
+ local c={x=park.x,y=y,z=park.z}
+ local function box(p,q)
+  return{math.min(p.x,q.x)-1,math.max(p.x,q.x)+1,math.min(p.y,q.y),math.max(p.y,q.y),math.min(p.z,q.z)-1,math.max(p.z,q.z)+1}
+ end
+ return{box(from,a),box(a,b),box(b,c),box(c,park)}
+end
+local function overlaps3(a,b)
+ return a[1]<=b[2]and b[1]<=a[2]and a[3]<=b[4]and b[3]<=a[4]and a[5]<=b[6]and b[5]<=a[6]
+end
+local function canReturn(from,park,y,axis)
+ local parts=returnSegments(from,park,y,axis)
+ for _,f in pairs(S.earlyFlights)do
+  local other=returnSegments(f.from,f.park,f.y,f.axis)
+  for _,a in ipairs(parts)do for _,b in ipairs(other)do if overlaps3(a,b)then return false end end end
+ end
+ return true
+end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
- assert(not S.lease and not next(S.dockLeases or {})and not next(S.returnLeases),"Cannot advance while a loading or return lane lease is held")
+ assert(not S.lease and not next(S.dockLeases or {})and not next(S.returnLeases)and not next(S.earlyFlights),"Cannot advance while a loading or return lane lease is held")
  local wasActive=S.active
  local finished=step().kind
+ local earlyFinished=finished=="BUILD"and earlyEnabled()
  if S.relocating then
   for _,p in ipairs(S.parks)do p.y=S.relocating.y end
   S.relocating=nil;S.parkHeightRequest=nil;S.serial=S.serial+1
  else
   if S.job>#G.jobs then S.complete=true;S.active=false
   else
-   if S.step>=#stepsCache then
+   if S.step>=#stepsCache or earlyFinished then
     S.job=S.job+1;S.step=1
+    if earlyFinished then S.earlyParked={}end
     if S.fullFrom and S.job==S.fullFrom then S.job=G.legacyJobs+1 end
    else S.step=S.step+1 end
    S.serial=S.serial+1
@@ -1573,7 +1605,7 @@ local function advance()
  S.parkAudit=nil;startParkAudit()
  -- The durable depot request never abandons a load lease or partial
  -- construction cursor. Stop at the next all-worker park barrier.
- if S.depotRequested and (finished=="LOAD"or finished=="PARK"or finished=="RELOCATE"or finished=="CLEANUP")then
+ if S.depotRequested and (finished=="LOAD"or finished=="PARK"or finished=="RELOCATE"or finished=="CLEANUP"or earlyFinished)then
   S.depotRequested=nil;S.active=false
  end
  if not S.complete and not S.relocating and S.job<=#G.jobs and (G.jobs[S.job].wave==1 or (S.job>=S.balanceFrom and G.extra[S.job])) and (step().kind=="ALIGN"or step().kind=="ALIGN64_LANE"and step().cohort==1 or step().kind=="ALIGN_LANES")then
@@ -1835,12 +1867,13 @@ local function onMessage(id,m)
   end
   if p.kind=="RELOCATE"and m.parkCap~=2 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before relocating parks"});return end
   if S.fullFrom and S.job>=G.legacyJobs+1 and m.fullCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for 5x5 full-load plan"});return end
+  if earlyEnabled()and m.earlyCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for independent return"});return end
   local routes=S.parallel64From and S.job>=S.parallel64From and S.job<=#G.jobs and G.parallel64(S.origin,S.parks,S.job)
   if handoffEnabled()and (p.kind=="LOAD"or p.kind=="CLEANUP")and m.handoffCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for split dock lanes"});return end
   if p.paced and m.paceCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for paced cruise"});return end
   if routes and m.alignCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for parallel alignment"});return end
   local lane=routes and routes[idx]or nil
-  reply(id,{kind="poll_reply",status="GO",parkFixCap=#S.ids==64 and 1 or nil,serial=S.serial,job=S.job,fullFrom=S.job>G.legacyJobs and S.fullFrom or nil,fullPlan=S.job>G.legacyJobs and S.fullFrom and G.workerFull(idx)or nil,phase=p.kind,dx=p.dx,dz=p.dz,paced=p.paced,startDx=p.startDx,startDz=p.startDz,length=p.length,paceDir=p.dir,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
+  reply(id,{kind="poll_reply",status="GO",parkFixCap=#S.ids==64 and 1 or nil,serial=S.serial,job=S.job,earlyBuild=earlyEnabled()and p.kind=="BUILD"or nil,fullFrom=S.job>G.legacyJobs and S.fullFrom or nil,fullPlan=S.job>G.legacyJobs and S.fullFrom and G.workerFull(idx)or nil,phase=p.kind,dx=p.dx,dz=p.dz,paced=p.paced,startDx=p.startDx,startDz=p.startDz,length=p.length,paceDir=p.dir,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
  end
  if m.kind=="parkcheck"then
   local a=S.parkAudit
@@ -1876,8 +1909,48 @@ local function onMessage(id,m)
   if m.kind=="ack"and serial<S.serial then reply(id,{kind="ack_reply",serial=serial,status="OK"})end
   return
  end
+ if m.kind=="early_route"or m.kind=="early_park"or m.kind=="early_ready"then
+  local function result(status,detail,route)reply(id,{kind=m.kind.."_reply",serial=serial,status=status,detail=detail,route=route})end
+  assert(earlyEnabled()and step().kind=="BUILD"and serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong independent return phase")
+  if not S.active then result("WAIT","Paused by host");return end
+  local park=S.parks[idx]
+  if m.kind=="early_route"then
+   if S.earlyParked[id]==serial then result("PARKED","Already at assigned park");return end
+   local saved=S.earlyFlights[id]
+   if saved then assert(saved.serial==serial,"Wrong flight lease");result("GRANTED","Reserved return path",saved);return end
+   local q=m.pos
+   assert(type(q)=="table"and C.integer(q.x)and C.integer(q.y)and C.integer(q.z),"Invalid return GPS")
+   if samePos(q,park)then
+    S.earlyParked[id]=serial;persist();result("PARKED","Already at assigned park");return
+   end
+   local a,b,c,d=G.areaFor(S.origin,S.job,idx,S.balanceFrom,S.expandFrom,#S.ids,S.expand64From)
+   assert(a and q.x>=a and q.x<=b and q.z>=c and q.z<=d and q.y>=S.origin.y+1 and q.y<=S.origin.y+64,"Return must start in assigned build rectangle")
+   local routes=G.parallel64(S.origin,S.parks,S.job);local ceiling=253
+   if routes then ceiling=S.origin.y+64;for _,lane in pairs(routes)do ceiling=math.max(ceiling,lane.y)end end
+   for y=ceiling+1,255 do for _,axis in ipairs({"z","x"})do
+    if canReturn(q,park,y,axis)then
+     local f={serial=serial,from=q,park=park,y=y,axis=axis}
+     S.earlyFlights[id]=f;persist();result("GRANTED","Reserved return path",f);return
+    end
+   end end
+   result("WAIT","Waiting for a clear return path");return
+  elseif m.kind=="early_park"then
+   assert(samePos(m.pos,park),"Return must reach assigned GPS park")
+   if S.earlyParked[id]~=serial then
+    local f=S.earlyFlights[id];assert(f and f.serial==serial,"Missing return lease")
+    S.earlyFlights[id]=nil;S.earlyParked[id]=serial;persist()
+   end
+   result("OK","At depot");return
+  else
+   assert(S.earlyParked[id]==serial and samePos(m.pos,park)and m.nextJob==S.job+1,"Refill must finish at assigned park")
+   assert((S.lastReleased[id]or 0)==serial and S.lastReturned[id]==serial,"Refill still has dock lease")
+   S.earlyPrepared[id]=m.nextJob;persist();result("OK","Ready for next wave");return
+  end
+ end
  if m.kind=="skipload"then
-  assert(S.fullFrom and S.job>G.legacyJobs and serial==S.serial and step().kind=="LOAD","Not a full-plan load phase")
+  local p=step()
+  assert(S.fullFrom and S.job>G.legacyJobs and serial==S.serial and (p.kind=="LOAD"or p.kind=="CLEANUP"or earlyEnabled()and p.kind=="BUILD"and S.earlyParked[id]==serial),"Not a full-plan load phase")
+  if m.preloaded then assert(S.earlyPrepared[id]==S.job and (p.kind=="LOAD"or p.kind=="CLEANUP"),"No committed next-wave refill")end
   assert(S.active and S.ready[id]~=nil and samePos(m.pos,S.parks[idx]),"Empty task must stay at verified park")
   local l=leaseFor(dockSlot(id));assert(not l or l.id~=id,"Worker already has a dock lease")
   for _,lease in pairs(S.returnLeases)do assert(lease.id~=id,"Worker has a return lane lease")end
@@ -1887,7 +1960,9 @@ local function onMessage(id,m)
  if m.kind=="ack"then
   if serial<S.serial or S.complete then reply(id,{kind="ack_reply",serial=serial,status="OK"});return end
   assert(serial==S.serial and S.ready[id]~=nil,"Invalid barrier acknowledgement")
-  local p=step();if p.kind=="LOAD"or p.kind=="CLEANUP"then assert((S.lastReleased[id]or 0)==serial,"Dock trip not released");if handoffEnabled()then assert((S.lastReturned[id]or 0)==serial,"Return lane not released at verified park")end end
+  local p=step()
+  if earlyEnabled()and p.kind=="BUILD"then assert(S.earlyParked[id]==serial and S.earlyPrepared[id]==S.job+1 and not S.earlyFlights[id],"Worker has not returned and preloaded")end
+  if p.kind=="LOAD"or p.kind=="CLEANUP"then assert((S.lastReleased[id]or 0)==serial,"Dock trip not released");if handoffEnabled()then assert((S.lastReturned[id]or 0)==serial,"Return lane not released at verified park")end end
   if not S.acks[id]then
    local count=C.integer(m.done);assert(count and count>=(S.progress[id]or 0)and count<=135248,"Invalid progress")
    S.progress[id]=count;S.acks[id]=true;persist()
@@ -1914,7 +1989,9 @@ local function onMessage(id,m)
  local released=S.lastReleased[id]or 0
  if m.kind=="release"and serial<=released then reply(id,{kind="release_reply",serial=serial,status="OK"});return end
  assert(serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong dock phase")
- local p=step();assert(p.kind=="LOAD"or p.kind=="CLEANUP","Dock closed during group flight/build")
+ local p=step()
+ local earlyLoad=earlyEnabled()and p.kind=="BUILD"and S.earlyParked[id]==serial and not S.earlyFlights[id]
+ assert(p.kind=="LOAD"or p.kind=="CLEANUP"or earlyLoad,"Dock closed during group flight/build")
  local slot=dockSlot(id);local d=dockInfo(slot);local lease=leaseFor(slot)
  if m.kind=="lease"then
   if handoffEnabled()and m.handoffCap~=1 then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Update worker for split dock lanes"});return end
@@ -1966,7 +2043,7 @@ local function onMessage(id,m)
   batch.status="PREP";batch.error=nil;persist();reply(id,{kind="recover_reply",serial=serial,status="OK"});return
  elseif m.kind=="supply"or m.kind=="preload"then
   local pre=m.kind=="preload"
-  if pre then assert(S.docks and #S.docks>=8 and (m.dockCap==2 or m.dockCap==3) and p.kind=="LOAD","No pipeline lease")end
+  if pre then assert(S.docks and #S.docks>=8 and (m.dockCap==2 or m.dockCap==3) and (p.kind=="LOAD"or earlyLoad),"No pipeline lease")end
   local slots,amount=M.makeManifest(m.need,palette)
   if not batch then batch={need=amount,status="PREP"};setBatch(slot,batch);persist()
   else assert(M.same(amount,batch.need),"Supply manifest changed")end
@@ -1992,7 +2069,7 @@ local function handle(id,m)
  if not indexOf(id)or type(m)~="table"then return end
  local ok,err=pcall(onMessage,id,m)
  if not ok then
-  local kind=({skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  local kind=({early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
   if kind then local msg=tostring(err);local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end

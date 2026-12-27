@@ -575,3 +575,33 @@ the inclusive chunk bounds; ensure all 25 chunks in the current window
 and the flight route are loaded. The Pocket software need not change.
 Update the host, then use its normal `updateworkers` command for all
 64 workers, and resume. No new setup is required.
+
+### Independent return and next-wave refill
+
+On a future full-load 5×5 wave, a worker that has finished all of its
+assigned blocks immediately requests an independent return route. Workers
+still building remain in their assigned rectangles. The host reserves the
+complete three-dimensional return path, including a safety margin for
+GPS calibration, at an altitude above all active construction detour
+lanes and no higher than Y255. Only non-intersecting paths are granted
+concurrently. A worker waits for a clear path rather than abandoning its
+lease. The path and each completed leg are checkpointed through restarts.
+
+On reaching its verified park, the worker releases its flight reservation
+and uses the existing 16-dock FastPipeline to collect the next wave's
+exact manifest. Idle workers can begin their next-wave refill without
+flying to the current worksite. A worker with no next assignment and no
+cargo does not make an empty dock trip. All loaded workers wait at their
+parks. The host advances only after every worker has finished building,
+returned and committed its refill. At the next LOAD barrier, each worker
+verifies the previously loaded cargo; if it changed, the worker refills
+normally. All workers depart together through the existing synchronized
+flight phases and ten-block cruise tolerance.
+
+The new schedule starts after the currently committed wave, without
+resetting the build, cargo or park assignments. Update the host and all
+workers using the normal central update command; the Pocket is unchanged.
+The entire return route between the worksite and the depot must remain
+server-loaded while some workers are still building. The program cannot
+force-load chunks. If one worker unloads, the group safely waits for it;
+do not clear any saved route or manifest.
