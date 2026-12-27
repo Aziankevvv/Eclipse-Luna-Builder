@@ -208,7 +208,7 @@ function M.sourceIndex(cfg)
    local arr={}
    for slot,it in pairs(items)do
     local key=M.key(it)
-    if type(slot)=="number"and (n~=cfg.pickup or slot>16) and key and type(it.count)=="number"and it.count>0
+    if type(slot)=="number"and ((n~=cfg.pickup and not rule.staging) or slot>16) and key and type(it.count)=="number"and it.count>0
      and (not rule.condenser or (rule.size==84 and slot>=43 and slot<=84)or(rule.size==91 and key==rule.target and slot>=1 and slot<=91))then
      arr[#arr+1]={name=n,slot=slot,key=key,count=it.count}
     end
@@ -787,6 +787,7 @@ local function help()
  print("luna_group_host parkheight Y | updateworkers | labelworkers")
  print("luna_group_host expand 8-or-17 new IDs")
  print("luna_group_host autoalign on|off")
+ print("luna_group_host docks CHEST2 CHEST3 CHEST4 | docks")
  print("S=start/resume, P=pause, D=return to depot, 1-8=details")
 end
 if cmd=="help"then help();return end
@@ -845,7 +846,35 @@ if cmd=="autoalign"then
  S.autoAlign=A[2]=="on";S.autoAlignPending=nil;C.save(base,S);C.save(base,S)
  print("Automatic alignment: "..tostring(S.autoAlign));return
 end
+if cmd=="docks"then
+ if not A[2]then
+  print("Dock 1: "..S.pickup.." at "..C.pos(S.dock))
+  for i=2,4 do local d=S.docks and S.docks[i];if d then print("Dock "..i..": "..d.pickup.." at "..C.pos(d.pos))end end
+  print(S.docks and "Four docks enabled"or"Single dock enabled");return
+ end
+ assert(#A==4,"Usage: docks CHEST2 CHEST3 CHEST4 (westward from existing chest)")
+ assert(not S.active and not S.complete and S.step==1 and not S.relocating and not S.parkHeightRequest and not S.depotRequested and not S.lease and not S.supply and not next(S.acks)and not next(S.dockLeases or {}),"Return all workers to depot; need paused next LOAD with no leases")
+ assert(not S.docks,"Four docks already configured; inspect using docks")
+ local a=S.parks[1];assert(a.x==S.dock.x and a.z==S.dock.z-8 and a.y>=S.dock.y+2 and a.y+5<=S.origin.y+64,"Unsupported park geometry for four docks")
+ for i,id in ipairs(S.ids)do
+  local p=S.parks[i];assert(p.y==a.y and p.x>=a.x and p.x<=a.x+12 and (p.x-a.x)%2==0 and p.z>=a.z and p.z<=a.z+6 and (p.z-a.z)%2==0,"Unsupported park layout")
+  assert((S.lastReleased[id]or 0)<S.serial,"Current LOAD partially committed; finish current wave")
+  assert(S.ready[id]~=nil and S.reports[id] and S.reports[id].pos and C.pos(S.reports[id].pos)==C.pos(p),"Worker not confirmed at park: "..id)
+ end
+ local seen={};local docks={}
+ for i=1,4 do
+  local name=i==1 and S.pickup or A[i];assert(not seen[name],"Duplicate chest")
+  assert(M.inventory(name,true)and peripheral.call(name,"size")>=32,"Dock inventory unavailable or too small: "..name)
+  assert(not M.condenser(name),"A condenser cannot be a dock")
+  seen[name]=true;docks[i]={pickup=name,pos={x=S.dock.x-i+1,y=S.dock.y,z=S.dock.z}}
+ end
+ for i=2,4 do S.sources[docks[i].pickup]=nil end
+ S.docks=docks;S.dockLeases={};C.save(base,S);C.save(base,S)
+ print("Four docks configured; existing build progress retained.")
+ print("Update all workers before resuming. Run docks to inspect.");return
+end
 if cmd=="parkheight"then
+ assert(not S.docks,"Park height is fixed with four docks")
  assert(not S.active,"Pause the group first")
  local y=C.integer(A[2]);assert(y and y>=S.dock.y+2 and y<=S.origin.y+64,"Park Y must be above dock and below flight plane")
  assert(not S.relocating,"Park relocation already in progress")
@@ -948,7 +977,7 @@ local function step()
 end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
- assert(not S.lease,"Cannot advance while a dock lease is held")
+ assert(not S.lease and not next(S.dockLeases or {}),"Cannot advance while a dock lease is held")
  local wasActive=S.active
  local finished=step().kind
  if S.relocating then
@@ -980,6 +1009,40 @@ local lastSeen,queue,queued,legacyResend={},{},{},{}
 local function removeQueue(id)
  queued[id]=nil
  for i=#queue,1,-1 do if queue[i]==id then table.remove(queue,i)end end
+end
+local function dockSlot(id)
+ if not S.docks then return 1 end
+ local park=S.parks[indexOf(id)]
+ return 1+math.floor((park.z-S.parks[1].z)/2)
+end
+local function dockInfo(slot)
+ if S.docks then return S.docks[slot] end
+ return {pickup=S.pickup,pos=S.dock}
+end
+local function leaseFor(slot)if S.docks then return S.dockLeases[slot] end;return S.lease end
+local function batchFor(slot)
+ if S.docks then return S.dockLeases[slot] and S.dockLeases[slot].supply end
+ return S.supply
+end
+local function setBatch(slot,batch)
+ if S.docks then S.dockLeases[slot].supply=batch else S.supply=batch end
+end
+local function activeDockID()
+ if S.docks then for i=1,4 do local l=leaseFor(i);if l then return l.id end end
+ elseif S.lease then return S.lease.id end
+end
+local function dockConfig(slot)
+ if not S.docks then return S end
+ local d=dockInfo(slot);local sources={}
+ for n,r in pairs(S.sources)do sources[n]=r end
+ -- Recycle idle dock stock, but never touch another worker's staged cargo
+ -- or any slots in a dock while another worker owns its lease.
+ for i=1,4 do if i~=slot and not leaseFor(i)then
+  local n=S.docks[i].pickup
+  local ok,size=pcall(peripheral.call,n,"size")
+  if ok and type(size)=="number"then sources[n]={size=size,staging=true}end
+ end end
+ return{pickup=d.pickup,sources=sources}
 end
 local function samePos(a,b)return a and b and a.x==b.x and a.y==b.y and a.z==b.z end
 local maxima={17160,16976,16926,16297,17479,16502,16844,16538}
@@ -1123,6 +1186,7 @@ local function onMessage(id,m)
   if S.complete then reply(id,{kind="poll_reply",status="COMPLETE"});return end
   if not S.active or not allReady()then reply(id,{kind="poll_reply",status="WAIT",detail="Awaiting all workers / start"});return end
   local p=step()
+  if S.docks and m.dockCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for four docks"});return end
   if not launchReady(idx,p)then reply(id,{kind="poll_reply",status="WAIT",detail="Waiting for front bank: 4-block spacing"});return end
   if S.rowsFrom and S.job>=S.rowsFrom and m.rowCap~=1 then
    reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for four-wide flight"});return
@@ -1158,40 +1222,52 @@ local function onMessage(id,m)
  if m.kind=="release"and serial<=released then reply(id,{kind="release_reply",serial=serial,status="OK"});return end
  assert(serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong dock phase")
  local p=step();assert(p.kind=="LOAD"or p.kind=="CLEANUP","Dock closed during group flight/build")
+ local slot=dockSlot(id);local d=dockInfo(slot);local lease=leaseFor(slot)
  if m.kind=="lease"then
-  if not S.lease then
-   if not queued[id]then queue[#queue+1]=id end;queued[id]=os.clock()
-   while queue[1]and os.clock()-(queued[queue[1]]or 0)>20 do removeQueue(queue[1])end
-   if queue[1]==id then
-    if not pcall(M.list,S.pickup)then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Shared chest unavailable"});return end
-    removeQueue(id);S.lease={id=id,serial=serial};S.supply=nil;persist()
+  if S.docks and m.dockCap~=1 then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Update worker for four docks"});return end
+  if not lease then
+   if S.docks then
+    -- A row has its own dock and isolated route. Other rows never wait
+    -- for this dock; one durable lease per chest prevents mixing.
+    if not pcall(M.list,d.pickup)then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Dock "..slot.." unavailable"});return end
+    S.dockLeases[slot]={id=id,serial=serial};persist()
+   else
+    if not queued[id]then queue[#queue+1]=id end;queued[id]=os.clock()
+    while queue[1]and os.clock()-(queued[queue[1]]or 0)>20 do removeQueue(queue[1])end
+    if queue[1]==id then
+     if not pcall(M.list,S.pickup)then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Shared chest unavailable"});return end
+     removeQueue(id);S.lease={id=id,serial=serial};S.supply=nil;persist()
+    end
    end
-  elseif S.lease.id~=id then if not queued[id]then queue[#queue+1]=id end;queued[id]=os.clock()end
-  reply(id,{kind="lease_reply",serial=serial,status=S.lease and S.lease.id==id and S.lease.serial==serial and"GRANTED"or"WAIT"});return
+  elseif not S.docks and lease.id~=id then if not queued[id]then queue[#queue+1]=id end;queued[id]=os.clock()end
+  lease=leaseFor(slot)
+  reply(id,{kind="lease_reply",serial=serial,status=lease and lease.id==id and lease.serial==serial and"GRANTED"or"WAIT",dock=S.docks and {slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z}or nil,detail=S.docks and("Dock "..slot)or nil});return
  end
- assert(S.lease and S.lease.id==id and S.lease.serial==serial,"No matching dock lease")
+ assert(lease and lease.id==id and lease.serial==serial,"No matching dock lease")
+ local batch=batchFor(slot);local cfg=dockConfig(slot)
  if m.kind=="release"then
-  assert(not S.supply or S.supply.status=="READY","Pending batch")
-  if not S.supply then M.clearStage(S)else local contents=M.list(S.pickup);for i=1,16 do assert(not contents[i],"Staged materials still in dock")end end
-  S.lastReleased[id]=serial;S.supply=nil;S.lease=nil;persist()
-  reply(id,{kind="release_reply",serial=serial,status="OK"});return
+  assert(not batch or batch.status=="READY","Pending batch")
+  if not batch then M.clearStage(cfg)else local contents=M.list(d.pickup);for i=1,16 do assert(not contents[i],"Staged materials still in dock")end end
+  S.lastReleased[id]=serial
+  if S.docks then S.dockLeases[slot]=nil else S.supply=nil;S.lease=nil end
+  persist();reply(id,{kind="release_reply",serial=serial,status="OK"});return
  elseif m.kind=="recover"then
   local p=S.reports[id]
-  assert(p and(p.status=="PAUSED"or p.status=="BLOCKED")and samePos(p.pos,S.dock),"Pause lease owner directly above dock")
+  assert(p and(p.status=="PAUSED"or p.status=="BLOCKED")and samePos(p.pos,d.pos),"Pause lease owner directly above dock")
   local _,amount=M.makeManifest(m.need,palette)
-  assert(S.supply and M.same(S.supply.need,amount),"No matching manifest to recover")
-  S.supply.status="PREP";persist();reply(id,{kind="recover_reply",serial=serial,status="OK"});return
+  assert(batch and M.same(batch.need,amount),"No matching manifest to recover")
+  batch.status="PREP";persist();reply(id,{kind="recover_reply",serial=serial,status="OK"});return
  elseif m.kind=="supply"then
   local slots,amount=M.makeManifest(m.need,palette)
-  if not S.supply then S.supply={need=amount,status="PREP"};persist()
-  else assert(M.same(amount,S.supply.need),"Supply manifest changed")end
-  if S.supply.status=="READY"then reply(id,{kind="supply_reply",serial=serial,status="READY",counts=M.validateDock(M.list(S.pickup),slots,true)});return end
-  if S.supply.status=="PREP"then M.clearStage(S);S.supply.status="FILL";persist()end
-  local missing,counts=M.fill(S,slots)
+  if not batch then batch={need=amount,status="PREP"};setBatch(slot,batch);persist()
+  else assert(M.same(amount,batch.need),"Supply manifest changed")end
+  if batch.status=="READY"then reply(id,{kind="supply_reply",serial=serial,status="READY",counts=M.validateDock(M.list(d.pickup),slots,true)});return end
+  if batch.status=="PREP"then M.clearStage(cfg);batch.status="FILL";persist()end
+  local missing,counts=M.fill(cfg,slots)
   if next(missing)then
    local names={};for k,q in pairs(missing)do names[#names+1]=q.." x "..palette[k].label end
    reply(id,{kind="supply_reply",serial=serial,status="WAIT",detail=table.concat(names,", "),counts=counts})
-  else assert(M.same(counts,amount),"Supply mismatch");S.supply.status="READY";persist();reply(id,{kind="supply_reply",serial=serial,status="READY",counts=counts})end
+  else assert(M.same(counts,amount),"Supply mismatch");batch.status="READY";persist();reply(id,{kind="supply_reply",serial=serial,status="READY",counts=counts})end
  end
 end
 local function handle(id,m)
@@ -1199,7 +1275,7 @@ local function handle(id,m)
  local ok,err=pcall(onMessage,id,m)
  if not ok then
   local kind=({config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
-  if kind then local msg=tostring(err);local retry=msg:find("Cannot list "..S.pickup,1,true)~=nil
+  if kind then local msg=tostring(err);local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end
 end
@@ -1246,7 +1322,7 @@ local function remoteState()
  end
  local cx,cz,cx2,cz2,nchunks
  if S.job<=#G.jobs then cx,cz,cx2,cz2,nchunks=G.bounds(S.origin,S.job,S.balanceFrom)end
- return{kind="remote_reply",status="OK",lastNonce=S.remote.lastNonce,active=S.active,complete=S.complete,waitingRegion=S.waitingRegion or false,autoAlignPending=S.autoAlignPending or false,depotRequested=S.depotRequested or false,phase=S.complete and"COMPLETE"or step().kind,job=math.min(S.job,#G.jobs),jobs=#G.jobs,fleetSize=#S.ids,total=total,target=135248,cx=cx,cz=cz,cx2=cx2,cz2=cz2,nchunks=nchunks,workers=workers,dockID=S.lease and S.lease.id}
+ return{kind="remote_reply",status="OK",lastNonce=S.remote.lastNonce,active=S.active,complete=S.complete,waitingRegion=S.waitingRegion or false,autoAlignPending=S.autoAlignPending or false,depotRequested=S.depotRequested or false,phase=S.complete and"COMPLETE"or step().kind,job=math.min(S.job,#G.jobs),jobs=#G.jobs,fleetSize=#S.ids,total=total,target=135248,cx=cx,cz=cz,cx2=cx2,cz2=cz2,nchunks=nchunks,workers=workers,dockID=activeDockID()}
 end
 local function remoteHandle(id,m)
  if not S.remote or id~=S.remote.id or type(m)~="table"or m.key~=S.remote.key then return end
@@ -1293,8 +1369,9 @@ local function draw(t)
   local status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY"))
   row(n+4,("%d [%d] %-13s %d"):format(n,id,status,p.done or 0),online and(status=="BLOCKED"and colors.red or colors.cyan)or colors.orange)
  end end
- local id=selected or(S.lease and S.lease.id);local p=id and S.reports[id]
+ local id=selected or activeDockID();local p=id and S.reports[id]
  if p then local y=13;row(y," GPS "..id..": "..C.pos(p.pos),colors.lightGray);y=y+1;local txt=tostring(p.detail or p.status);while#txt>0 and y<=h-2 do row(y,txt:sub(1,w),colors.orange);txt=txt:sub(w+1);y=y+1 end end
+ if S.docks and h>=17 then local a={};for i=1,4 do local l=leaseFor(i);a[i]=i..":"..(l and l.id or "-")end;row(h-2," Docks "..table.concat(a," "),colors.lime)end
  row(h-1," [S] START / RESUME  [P] PAUSE  [R] STATUS",colors.white,colors.blue)
  row(h," [1-8] DETAILS  [9] PAGE   [D] RETURN",colors.lightGray)
 end

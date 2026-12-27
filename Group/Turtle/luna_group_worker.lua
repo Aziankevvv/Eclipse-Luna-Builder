@@ -774,8 +774,13 @@ if cmd=="setup"then
 end
 assert(cmd=="auto"or cmd=="recover","Unknown command")
 assert(S and S.id==B.id,"Configure group first")
-local O,D,park=S.origin,S.dock,S.park
-local flight=O.y+66+S.index;local dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2)
+local O,D,park=S.origin,S.load and S.load.dock or S.dock,S.park
+local flight=O.y+66+S.index;local dockFlight
+local function useDock(d)
+ D=d or S.dock
+ dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2+(D.slot and D.slot-1 or 0))
+end
+useDock(D)
 local replies,pauseRequested,startSignal,updateRequested={},false,false,nil
 local controlRev=-1
 local P,heading,lastReport=nil,nil,-100
@@ -827,14 +832,32 @@ local function vertical(y)
  while P.y<y do move(turtle.up,0,1,0)end
  while P.y>y do move(turtle.down,0,-1,0)end
 end
+-- Each park row owns a separate altitude and odd-X corridor, outside
+-- the even-X park columns. Dock descent is vertical at Z+8 only.
+local function localRoute(inbound)
+ local aisleX=S.dock.x-1+2*(D.slot-1)
+ local aisleZ=S.dock.z-1
+ vertical(dockFlight);checkGPS()
+ if inbound then
+  if P.z==D.z then assert(P.x==D.x,"Wrong dock column")
+  elseif P.z==aisleZ then horiz(D.x,aisleZ);horiz(D.x,D.z)
+  else horiz(aisleX,P.z);horiz(aisleX,aisleZ);horiz(D.x,aisleZ);horiz(D.x,D.z)end
+  vertical(D.y)
+ else
+  if P.z==D.z then assert(P.x==D.x,"Wrong dock column");horiz(D.x,aisleZ)end
+  if P.z~=park.z then horiz(aisleX,P.z);horiz(aisleX,park.z)end
+  horiz(park.x,park.z);vertical(park.y)
+ end
+end
 local function travelDock()
  if P.x==D.x and P.z==D.z then vertical(D.y)
+ elseif D.slot then localRoute(true)
  else vertical(dockFlight);horiz(D.x,D.z);vertical(D.y)end
  checkGPS()
  local ok,b=turtle.inspectDown();assert(ok and b and(b.name=="minecraft:chest"or b.name=="minecraft:trapped_chest"or b.name=="ironchest:iron_chest"or b.name=="ironchest:crystal"),"Expected dock Crystal Chest below")
 end
 local function travelPark()
- if not eq(P,park)then vertical(dockFlight);horiz(park.x,park.z);vertical(park.y)end;checkGPS()
+ if not eq(P,park)then if D.slot then localRoute(false)else vertical(dockFlight);horiz(park.x,park.z);vertical(park.y)end end;checkGPS()
 end
 local function match(it,p)return it and it.name==p.name and(it.damage or it.metadata or 0)==p.meta end
 local function counts()
@@ -985,7 +1008,7 @@ local function collect()
 end
 local function cost(job)
  -- Dock to park and synchronized flight there/back, exact internal path and margin.
- local n=2*(math.abs(dockFlight-D.y)+math.abs(dockFlight-park.y)+math.abs(D.x-park.x)+math.abs(D.z-park.z))+400
+ local n=(D.slot and 64 or 0)+2*(math.abs(dockFlight-D.y)+math.abs(dockFlight-park.y)+math.abs(D.x-park.x)+math.abs(D.z-park.z))+400
  local q=jobs[job];if not q then return n end
  local form=G.formation(O,job,S.index)
  n=n+2*(math.abs(form.x-park.x)+math.abs(form.z-park.z)+math.abs(flight-park.y))+4*(48+64)
@@ -1003,11 +1026,19 @@ local function loadPhase(cleanup)
  if S.loadCompletedSerial==S.serial then return end
  if not S.load then S.load={phase="IN"};save("WAITING DOCK","Waiting to load group wave",true)end
  if S.load.phase=="RELEASE"then
-  assert(request("release",{serial=S.serial}).status=="OK");S.load=nil;S.loadCompletedSerial=S.serial;save("LOADED","At group park",true);return
+  assert(request("release",{serial=S.serial}).status=="OK");S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At group park",true);return
  end
- assert(request("lease",{serial=S.serial}).status=="GRANTED")
+ local grant=request("lease",{serial=S.serial,dockCap=1})
+ assert(grant.status=="GRANTED")
+ if grant.dock then
+  local d=grant.dock
+  assert(d.slot and d.slot>=1 and d.slot<=4 and d.x==S.dock.x-d.slot+1 and d.y==S.dock.y and d.z==S.dock.z,"Invalid four-dock assignment")
+  assert(not S.load.dock or (eq(S.load.dock,d)and S.load.dock.slot==d.slot),"Dock changed during pickup")
+  if not S.load.dock then S.load.dock={x=d.x,y=d.y,z=d.z,slot=d.slot};save("WAITING DOCK","Dock "..d.slot.." assigned",true)end
+  useDock(S.load.dock)
+ else assert(not S.load.dock,"Host downgraded during dock trip");useDock(nil)end
  if S.load.phase=="IN"then
-  local reach=math.abs(P.y-dockFlight)+math.abs(D.y-dockFlight)+math.abs(P.x-D.x)+math.abs(P.z-D.z)
+  local reach=(D.slot and 32 or 0)+math.abs(P.y-dockFlight)+math.abs(D.y-dockFlight)+math.abs(P.x-D.x)+math.abs(P.z-D.z)
   assert(fuel()>=reach,"Insufficient fuel to reach dock")
   travelDock();burn();returnItems()
   local need=cleanup and{}or cloneNeed(jobs[S.job].need)
@@ -1023,14 +1054,14 @@ local function loadPhase(cleanup)
  if S.load.phase=="OUT"then
   burn()
   if not S.load.departed then
-   assert(fuel()>= (cleanup and math.abs(dockFlight-D.y)+math.abs(dockFlight-park.y)+math.abs(D.x-park.x)+math.abs(D.z-park.z) or S.load.cost),"Insufficient wave fuel")
+   assert(fuel()>= (cleanup and (D.slot and 32 or 0)+math.abs(dockFlight-D.y)+math.abs(dockFlight-park.y)+math.abs(D.x-park.x)+math.abs(D.z-park.z) or S.load.cost),"Insufficient wave fuel")
    S.load.departed=true;save("LOADED","Returning to group park",true)
   end
   travelPark();S.load.phase="RELEASE";save("LOADED","Park reached",true)
  end
  assert(S.load.phase=="RELEASE")
  assert(request("release",{serial=S.serial}).status=="OK")
- S.load=nil;S.loadCompletedSerial=S.serial;save("LOADED","At park, waiting for group",true)
+ S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At park, waiting for group",true)
 end
 local function doPhase(p)
  local kind=p.phase;local job=p.job
@@ -1105,7 +1136,7 @@ if cmd=="recover"then
  local ok,b=turtle.inspectDown();assert(ok and b and(b.name=="minecraft:chest"or b.name=="minecraft:trapped_chest"or b.name=="ironchest:iron_chest"or b.name=="ironchest:crystal"),"Dock chest missing")
  local function direct(kind,want)
   for attempt=1,5 do
-   rednet.send(S.host,{kind=kind,serial=S.serial,need=S.load.need},C.proto)
+   rednet.send(S.host,{kind=kind,serial=S.serial,need=S.load.need,dockCap=1},C.proto)
    local deadline=os.clock()+4
    while os.clock()<deadline do
     local id,m=rednet.receive(C.proto,math.max(0,deadline-os.clock()))
@@ -1162,7 +1193,7 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=25,rowCap=1},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=25,rowCap=1,dockCap=1},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="GO"and not pauseRequested and blocked and retryAt and os.clock()>=retryAt then

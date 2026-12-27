@@ -250,3 +250,62 @@ and reports any offline or failed workers. Retry the command after those
 workers are loaded. The command replaces existing labels, but does not
 change any construction checkpoints, items, or park positions.
 Resume with `luna_fleet_host run` and S.
+
+
+## Four parallel loading docks (optional upgrade)
+
+Existing single-dock installations continue to work until four-dock mode is
+configured. All four chests (the existing one and three additional independent
+Crystal Chests) must be connected to the same host's wired inventory network.
+For the current depot (origin 2150 160 6200, existing dock chest at
+2146 160 6200, compact park rows at Z6192/6194/6196/6198), install:
+
+| Dock | Chest X Y Z | Turtle loading position X Y Z |
+| --- | --- | --- |
+| 1 | 2146 160 6200 | 2146 161 6200 |
+| 2 | 2145 160 6200 | 2145 161 6200 |
+| 3 | 2144 160 6200 | 2144 161 6200 |
+| 4 | 2143 160 6200 | 2143 161 6200 |
+
+Keep both depot chunks loaded; the fourth chest crosses the X chunk boundary.
+Leave the park columns, odd-X access lanes, area between parks and chests,
+and all vertical dock columns clear. Each park row has its own dock, approach
+height and odd-X corridor, so four turtles can load at the same time. The
+first row has seven workers in the 25-worker layout; the others have six.
+Host inventory transfers are still processed safely in sequence. Returns and
+fuel use the same designated chest; free dock storage slots are reusable.
+Never manually put items in staging slots 1–16 during active loading.
+
+1. With the existing host running, press D (RETURN) while the fleet is in flight
+   or constructing. Wait until everyone has returned, host is paused at the
+   **next LOAD** and no lease is open. If D stops at UP after a LOAD, resume and
+   request D after departure. Do not interrupt a half-loaded manifest.
+2. Exit the host program (Ctrl+T) and replace the host file with the latest
+   Group/Host/luna_group_host.lua under its existing filename.
+3. Run `luna_fleet_host updateworkers` and wait for every worker to acknowledge
+   and restart. Keep all state files and existing startup scripts.
+4. On the host, use `peripherals` to identify the three new chest peripherals;
+   match the exact physical westward order above. Then run:
+
+       luna_fleet_host docks CHEST2 CHEST3 CHEST4
+
+   The original configured chest is retained automatically. For the example
+   chest names minecraft:ironchest_crystal_772 through _774:
+
+       luna_fleet_host docks minecraft:ironchest_crystal_772 minecraft:ironchest_crystal_773 minecraft:ironchest_crystal_774
+
+   Verify with `luna_fleet_host docks`; it lists all four loading positions
+   and mapped inventories. Configuration rejects a partially committed wave,
+   a missing/non-inventory chest, duplicate names, or an incompatible parking
+   layout. The three names MUST match the physical positions; the host cannot
+   independently identify a wired inventory's world coordinates.
+5. Run `luna_fleet_host run` and press S to resume. The host display shows
+   active dock IDs. Old pocket remote remains compatible and can start, pause
+   and request return without an update.
+
+Each chest has a separate durable lease and exact material manifest, including
+partial pickup recovery. A restart preserves all four assignments and resumes
+without resetting construction progress. If a paused worker needs the existing
+recover command, it must be directly above its own assigned chest. Do not empty
+any chest or delete the checkpoints. Park height changes are disabled in
+four-dock mode to preserve the verified access geometry.
