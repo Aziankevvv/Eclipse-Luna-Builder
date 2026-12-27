@@ -14,6 +14,10 @@ A floating lunar station blueprint and autonomous building system for **Tekkit S
 - Stops on unexpected blocks, missing stock or blocked movement; never automatically digs.
 - Includes a legacy Schematica schematic and exact material counts.
 
+## Recommended: central network stock
+
+Use the [Network stock edition](Network/README.md) if you have a dedicated wired inventory network or Energy Condensers. It uses just three dock chests and automatically supplies the Turtle from registered resources. The original 16-chest edition below remains available.
+
 ## Installation
 
 Use a **new dedicated host and Turtle**, not your existing storage/autocrafting computer. Ender modems are recommended for both. Four continuously loaded GPS hosts must already be configured in the same dimension. For GPS instructions, see [CC:Tweaked's GPS guide](https://tweaked.cc/guide/gps_setup.html).
