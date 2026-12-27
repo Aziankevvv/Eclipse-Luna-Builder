@@ -53,6 +53,71 @@ end
 return C
 
 end)()
+local U=(function()
+-- Byte-checked update from this project's fixed public release URL.
+local U={url="https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Turtle/luna_group_worker.lua"}
+function U.hash(data)
+ local h=0
+ for i=1,#data do h=(h*131+data:byte(i))%2147483647;if i%16384==0 then sleep(0)end end
+ return h
+end
+function U.download(url,C)
+ assert(url==U.url,"Unsupported update source")
+ assert(http and http.get,"HTTP unavailable")
+ local h,e=http.get(url,nil,true);assert(h,"Download failed: "..tostring(e))
+ local data=h.readAll();h.close()
+ assert(type(data)=="string"and #data>100000 and #data<900000 and data:find("3x3 group worker",1,true),"Invalid group worker download")
+ assert(load(data,"@luna_group_update"),"New worker has invalid Lua")
+ return data,U.hash(data)
+end
+function U.read(path)
+ local f=assert(fs.open(path,"r"),"Cannot read "..path);local s=f.readAll();f.close();return s
+end
+function U.write(path,data)
+ local f=assert(fs.open(path,"w"),"Cannot write "..path);f.write(data);f.close()
+ assert(U.read(path)==data,"Write verification failed for "..path)
+end
+function U.install(C,data,hash,path)
+ if not fs.exists(path)and fs.exists(path..".lua")then path=path..".lua"end
+ local name=fs.getName(path)
+ assert(name=="luna_fleet_worker.lua"or name=="luna_group_worker.lua","Unexpected worker filename")
+ assert(U.hash(data)==hash,"Download checksum mismatch")
+ if U.read(path)==data then return false end
+ local tmp,backup=path..".update",path..".previous"
+ assert(not fs.exists(backup),"Prior update backup exists; inspect before retry")
+ if fs.exists(tmp)then fs.delete(tmp)end
+ U.write(tmp,data);assert(U.hash(U.read(tmp))==hash,"Staged checksum mismatch")
+ -- The known default startup can restore a verified staged worker or backup
+ -- if power is interrupted between the two rename operations.
+ local boot="startup.lua"
+ if fs.exists(boot)then
+  local original=U.read(boot)
+  local basic='sleep(5)\nwhile true do\n shell.run("'..name:gsub("%.lua$","")..'","auto")\n sleep(10)\nend\n'
+  if original==basic then
+   local recovery='local p='..string.format("%q",path)..'\nlocal old=p..".previous"\nlocal stage=p..".update"\nif not fs.exists(p) then\n if fs.exists(old) then fs.move(old,p) end\nend\nif fs.exists(p) and fs.exists(old) then fs.delete(old) end\nif fs.exists(p) and fs.exists(stage) then fs.delete(stage) end\n'
+   assert(not fs.exists(boot..".previous"),"Startup backup already exists")
+   U.write(boot..".update",recovery..basic)
+   fs.move(boot,boot..".previous")
+   local ok,err=pcall(fs.move,boot..".update",boot)
+   if not ok then if not fs.exists(boot)then fs.move(boot..".previous",boot)end;error(err,0)end
+   fs.delete(boot..".previous")
+  end
+ end
+ fs.move(path,backup)
+ local ok,err=pcall(fs.move,tmp,path)
+ if not ok then
+  if not fs.exists(path)and fs.exists(backup)then fs.move(backup,path)end
+  error(err,0)
+ end
+ if U.read(path)~=data then
+  fs.delete(path);fs.move(backup,path);error("New file verification failed; original restored",0)
+ end
+ fs.delete(backup)
+ return true
+end
+return U
+
+end)()
 local M=(function()
 -- Only explicitly registered sources; exact vanilla item ID and damage.
 local M={}
@@ -375,6 +440,7 @@ local function help()
  print("luna_group_host setup GATHERED")
  print("luna_group_host positions | status | run")
  print("luna_group_host remote POCKET_ID | remote off")
+ print("luna_group_host parkheight Y | updateworkers")
  print("S=start/resume, P=pause, 1-8=details, 0=automatic")
 end
 if cmd=="help"then help();return end
@@ -392,6 +458,33 @@ if cmd=="setup"then
  print("3x3 group configured; old fleet state preserved. Use positions.");return
 end
 assert(S,"Run group setup GATHERED first")
+if cmd=="parkheight"then
+ assert(not S.active,"Pause the group first")
+ local y=C.integer(A[2]);assert(y and y>=S.dock.y+2 and y<=S.origin.y+64,"Park Y must be above dock and below flight plane")
+ assert(not S.relocating,"Park relocation already in progress")
+ if y==S.parks[1].y then print("Parks are already at Y"..y);return end
+ S.parkHeightRequest=y;C.save(base,S);C.save(base,S)
+ print("Park relocation to Y"..y.." queued for next safe group park barrier")
+ return
+end
+if cmd=="updateworkers"then
+ assert(not S.active,"Pause the group before updating")
+ C.modem()
+ local data,hash=U.download(U.url,C);local size=#data;data=nil
+ local nonce=tostring(os.getComputerID())..":"..tostring(os.epoch and os.epoch("utc")or os.clock())
+ local pending={};for _,id in ipairs(S.ids)do pending[id]=true end
+ local deadline=os.clock()+120;local last=-100
+ while next(pending)and os.clock()<deadline do
+  if os.clock()-last>=7 then for id in pairs(pending)do rednet.send(id,{kind="command",action="update",nonce=nonce,url=U.url,hash=hash,size=size},C.proto)end;last=os.clock()end
+  local id,m=rednet.receive(C.proto,1)
+  if pending[id]and type(m)=="table"and m.kind=="update_reply"and m.nonce==nonce then
+   if m.status~="WORKING"then print(id..": "..tostring(m.status).." "..tostring(m.detail or""));pending[id]=nil end
+  end
+ end
+ for id in pairs(pending)do print(id..": OFFLINE / no acknowledgement")end
+ print("Update finished; keep group paused until workers report ready")
+ return
+end
 local function indexOf(id)for i,n in ipairs(S.ids)do if id==n then return i end end end
 local function positions()for i,id in ipairs(S.ids)do print(id.." => "..C.pos(S.parks[i]))end;print("Dock: "..C.pos(S.dock))end
 if cmd=="positions"then positions();return end
@@ -424,6 +517,7 @@ local function oldVector()
 end
 local stepsCache,stepsJob
 local function step()
+ if S.relocating then return {kind="RELOCATE",parkY=S.relocating.y}end
  if S.job>#G.jobs then return {kind="CLEANUP"}end
  if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job);stepsJob=S.job end
  return stepsCache[S.step]
@@ -431,15 +525,22 @@ end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
  assert(not S.lease,"Cannot advance while a dock lease is held")
- if S.job>#G.jobs then S.complete=true;S.active=false
+ if S.relocating then
+  for _,p in ipairs(S.parks)do p.y=S.relocating.y end
+  S.relocating=nil;S.parkHeightRequest=nil;S.serial=S.serial+1
  else
-  if S.step>=#stepsCache then S.job=S.job+1;S.step=1 else S.step=S.step+1 end
-  S.serial=S.serial+1
+  local finished=step().kind
+  if S.job>#G.jobs then S.complete=true;S.active=false
+  else
+   if S.step>=#stepsCache then S.job=S.job+1;S.step=1 else S.step=S.step+1 end
+   S.serial=S.serial+1
+  end
+  if not S.complete and S.parkHeightRequest and (finished=="LOAD"or finished=="PARK")then
+   S.relocating={y=S.parkHeightRequest}
+  end
  end
  S.acks={}
- -- Stop at the first arrival in a new 3x3 region so the operator can
- -- relocate/verify the nine chunk loaders before anyone descends.
- if not S.complete and S.job<=#G.jobs and G.jobs[S.job].wave==1 and step().kind=="ALIGN"then
+ if not S.complete and not S.relocating and S.job<=#G.jobs and G.jobs[S.job].wave==1 and step().kind=="ALIGN"then
   S.active=false;S.waitingRegion=true
  end
  persist()
@@ -456,7 +557,9 @@ local function onMessage(id,m)
  if m.kind=="config"then
   reply(id,{kind="config_reply",index=idx,origin=S.origin,dock=S.dock,park=S.parks[idx],prefix=S.prefix});return
  elseif m.kind=="ready"then
-  local n=C.integer(m.oldDone);assert(n and n>=0 and n<=maxima[idx]and samePos(m.park,S.parks[idx]),"Invalid migration checkpoint")
+  local n=C.integer(m.oldDone);local expected=S.parks[idx]
+  local parkOK=samePos(m.park,expected)or(S.relocating and m.park and m.park.x==expected.x and m.park.z==expected.z and m.park.y==S.relocating.y)
+  assert(n and n>=0 and n<=maxima[idx]and parkOK,"Invalid migration checkpoint")
   if S.ready[id]==nil then assert(not S.active,"Migration is already running");S.ready[id]=n;persist()
   else assert(S.ready[id]==n,"Original progress changed")end
   lastSeen[id]=os.clock();reply(id,{kind="ready_reply",status="OK"});return
@@ -473,7 +576,8 @@ local function onMessage(id,m)
   if S.complete then reply(id,{kind="poll_reply",status="COMPLETE"});return end
   if not S.active or not allReady()then reply(id,{kind="poll_reply",status="WAIT",detail="Awaiting all workers / start"});return end
   local p=step()
-  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,oldDone=oldVector()});return
+  if p.kind=="RELOCATE"and m.parkCap~=2 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before relocating parks"});return end
+  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,parkY=p.parkY,oldDone=oldVector()});return
  end
  local serial=C.integer(m.serial);assert(serial and serial>=1,"Invalid phase serial")
  if m.kind=="ack"then

@@ -53,6 +53,71 @@ end
 return C
 
 end)()
+local U=(function()
+-- Byte-checked update from this project's fixed public release URL.
+local U={url="https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Turtle/luna_group_worker.lua"}
+function U.hash(data)
+ local h=0
+ for i=1,#data do h=(h*131+data:byte(i))%2147483647;if i%16384==0 then sleep(0)end end
+ return h
+end
+function U.download(url,C)
+ assert(url==U.url,"Unsupported update source")
+ assert(http and http.get,"HTTP unavailable")
+ local h,e=http.get(url,nil,true);assert(h,"Download failed: "..tostring(e))
+ local data=h.readAll();h.close()
+ assert(type(data)=="string"and #data>100000 and #data<900000 and data:find("3x3 group worker",1,true),"Invalid group worker download")
+ assert(load(data,"@luna_group_update"),"New worker has invalid Lua")
+ return data,U.hash(data)
+end
+function U.read(path)
+ local f=assert(fs.open(path,"r"),"Cannot read "..path);local s=f.readAll();f.close();return s
+end
+function U.write(path,data)
+ local f=assert(fs.open(path,"w"),"Cannot write "..path);f.write(data);f.close()
+ assert(U.read(path)==data,"Write verification failed for "..path)
+end
+function U.install(C,data,hash,path)
+ if not fs.exists(path)and fs.exists(path..".lua")then path=path..".lua"end
+ local name=fs.getName(path)
+ assert(name=="luna_fleet_worker.lua"or name=="luna_group_worker.lua","Unexpected worker filename")
+ assert(U.hash(data)==hash,"Download checksum mismatch")
+ if U.read(path)==data then return false end
+ local tmp,backup=path..".update",path..".previous"
+ assert(not fs.exists(backup),"Prior update backup exists; inspect before retry")
+ if fs.exists(tmp)then fs.delete(tmp)end
+ U.write(tmp,data);assert(U.hash(U.read(tmp))==hash,"Staged checksum mismatch")
+ -- The known default startup can restore a verified staged worker or backup
+ -- if power is interrupted between the two rename operations.
+ local boot="startup.lua"
+ if fs.exists(boot)then
+  local original=U.read(boot)
+  local basic='sleep(5)\nwhile true do\n shell.run("'..name:gsub("%.lua$","")..'","auto")\n sleep(10)\nend\n'
+  if original==basic then
+   local recovery='local p='..string.format("%q",path)..'\nlocal old=p..".previous"\nlocal stage=p..".update"\nif not fs.exists(p) then\n if fs.exists(old) then fs.move(old,p) end\nend\nif fs.exists(p) and fs.exists(old) then fs.delete(old) end\nif fs.exists(p) and fs.exists(stage) then fs.delete(stage) end\n'
+   assert(not fs.exists(boot..".previous"),"Startup backup already exists")
+   U.write(boot..".update",recovery..basic)
+   fs.move(boot,boot..".previous")
+   local ok,err=pcall(fs.move,boot..".update",boot)
+   if not ok then if not fs.exists(boot)then fs.move(boot..".previous",boot)end;error(err,0)end
+   fs.delete(boot..".previous")
+  end
+ end
+ fs.move(path,backup)
+ local ok,err=pcall(fs.move,tmp,path)
+ if not ok then
+  if not fs.exists(path)and fs.exists(backup)then fs.move(backup,path)end
+  error(err,0)
+ end
+ if U.read(path)~=data then
+  fs.delete(path);fs.move(backup,path);error("New file verification failed; original restored",0)
+ end
+ fs.delete(backup)
+ return true
+end
+return U
+
+end)()
 local F=(function()
 local F={}
 local bounds={
@@ -355,8 +420,8 @@ end
 assert(cmd=="auto"or cmd=="recover","Unknown command")
 assert(S and S.id==B.id,"Configure group first")
 local O,D,park=S.origin,S.dock,S.park
-local flight=O.y+66+S.index;local dockFlight=O.y+66
-local replies,pauseRequested,startSignal={},false,false
+local flight=O.y+66+S.index;local dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2)
+local replies,pauseRequested,startSignal,updateRequested={},false,false,nil
 local P,heading,lastReport=nil,nil,-100
 local jobs,oldVector=nil,nil
 local function send(force)
@@ -589,6 +654,11 @@ local function doPhase(p)
  local kind=p.phase;local job=p.job
  if kind=="LOAD"then loadPhase(false)
  elseif kind=="CLEANUP"then loadPhase(true)
+ elseif kind=="RELOCATE"then
+  local y=C.integer(p.parkY);assert(y and y>=D.y+2 and y<=O.y+64,"Invalid park height")
+  assert(P.x==park.x and P.z==park.z,"Relocate only above assigned park")
+  vertical(y);checkGPS();park.y=y;dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2)
+  save("RELOCATED","New park Y"..y,true)
  elseif kind=="UP"or kind=="UPBACK"then vertical(flight);checkGPS()
  elseif kind=="MOVE"then
   assert(P.y==flight,"Wrong formation altitude")
@@ -642,6 +712,16 @@ if cmd=="recover"then
  for i=1,16 do if turtle.getItemCount(i)>0 then turtle.select(i);assert(turtle.dropDown(),"Dock full");assert(turtle.getItemCount(i)==0,"Dock full")end end
  direct("recover","OK");save("PAUSED","Pickup reset without changing cursor",true);print("RECOVERED; reboot");return
 end
+local function doUpdate(m)
+ assert(m.url==U.url and type(m.nonce)=="string"and type(m.hash)=="number"and type(m.size)=="number","Invalid update request")
+ rednet.send(S.host,{kind="update_reply",nonce=m.nonce,status="WORKING"},C.proto)
+ save("PAUSED","Applying operator-requested worker update",true)
+ local current=shell.getRunningProgram()
+ local data,hash=U.download(m.url,C);assert(hash==m.hash and#data==m.size,"Host/worker download differs")
+ local changed=U.install(C,data,hash,current)
+ rednet.send(S.host,{kind="update_reply",nonce=m.nonce,status=changed and"INSTALLED"or"ALREADY",hash=hash},C.proto)
+ if changed then sleep(1);os.reboot()end
+end
 local function loop()
  local blocked=false
  local ok,why=pcall(function()
@@ -649,9 +729,14 @@ local function loop()
  end)
  if not ok then save("BLOCKED",tostring(why));print(why);return end
  while true do
+  if updateRequested then
+   local m=updateRequested;updateRequested=nil
+   local ok,err=pcall(doUpdate,m)
+   if not ok then rednet.send(S.host,{kind="update_reply",nonce=m.nonce,status="ERROR",detail=tostring(err)},C.proto);print("UPDATE: "..tostring(err))end
+  end
   if startSignal then blocked=false;startSignal=false end
   if not blocked then
-   local poll=request("poll",{},true)
+   local poll=request("poll",{parkCap=2},true)
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="GO"and not pauseRequested then
     local worked,err=pcall(function()
@@ -684,7 +769,8 @@ local function listen()
    if m.kind=="command"then
     if m.action=="pause"then pauseRequested=true;save("PAUSED","Paused by host")
     elseif m.action=="start"then pauseRequested=false;startSignal=true
-    elseif m.action=="status"then send(true)end
+    elseif m.action=="status"then send(true)
+    elseif m.action=="update"then pauseRequested=true;updateRequested=m;save("PAUSED","Host requested update")end
    else replies[m.kind]=m end
   end
  end

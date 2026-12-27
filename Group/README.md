@@ -59,3 +59,18 @@ The host displays a private eight-digit pairing code. Do not share that code; th
     luna_remote
 
 S starts/resumes; P pauses; R refreshes; 1–8 displays specific workers, 0 returns to the overview. The start/pause buttons are also clickable. The host rejects stale repeated command numbers; unconfirmed requests are displayed rather than silently retried. The display shows the current 3×3 chunk bounds, wave, live progress, GPS and details, including the arrival gate. Host ID/code and current command number are saved on the pocket. The workers and their startup files are unchanged. Revoke access on host with luna_fleet_host remote off. Pairing again generates a fresh code.
+
+## Automatic lower parking and centralized worker updates
+
+To reduce serial docking flights, stop the paused host dashboard, install the current host and worker programs once, then queue a lower parking height:
+
+    luna_fleet_host parkheight 166
+    luna_fleet_host run
+
+Press S to resume. After the next LOAD or PARK barrier, all eight will lower their existing parking columns together. The original X/Z coordinates and the dock do not change. The local dock route is now two blocks above the higher of park/dock; the group still climbs to its separated high-altitude flight lanes together. Keep the eight vertical parking columns clear and the area between the dock and parks clear at Y166–168. A blocked column stops safely without digging.
+
+For all **future** worker program updates, pause the host first, exit the dashboard and run:
+
+    luna_fleet_host updateworkers
+
+The host downloads the fixed public project worker file, verifies its Lua syntax, size and byte checksum, and sends the update request to all eight configured IDs. Each loaded worker pauses safely, downloads the exact matching file, checks and swaps only its program (not checkpoint files), acknowledges and reboots if changed. Already current workers report ALREADY; unavailable workers report OFFLINE after the timeout and can be retried later. Known default startup scripts gain recovery for an interrupted file swap. Updater support requires one initial manual installation of this version on each worker. Keep the existing startup files and program filenames; never delete the state files. Resume only after all desired workers have acknowledged and reconnected.
