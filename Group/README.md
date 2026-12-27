@@ -380,3 +380,84 @@ active chest's staged or returned items, and uncertain preloading transfers
 stop for manual recovery instead of blindly repeating. Inventory transfers
 are serialized by the host; physical loading and travel can overlap for eight
 workers. Do not edit the chest contents or saved state files while loading.
+
+## 64-worker fleet and sixteen loading docks (latest)
+
+This is a non-destructive expansion of the existing 25-worker/eight-dock
+installation. Existing worker IDs, completed block counters, original
+blueprint, source inventories, remote pairing and park assignments remain.
+The fleet grows at the next fully parked LOAD boundary, not mid-wave.
+
+**Depot:** retain chests 1–8 at their previous coordinates. Add chests 9–16
+in eastward order at X2151 through X2158, Y160, Z6200; each must expose its
+own wired inventory peripheral. Both depot chunks (X133–134, Z387) must
+remain loaded, including the GPS network. The complete parking grid consists
+of sixteen even X columns (2128, 2130, ..., 2158), four even Z rows
+(6192, 6194, 6196, 6198), all at Y166. Keep the existing 25 parks unchanged;
+place the 39 new Turtles in the unused grid positions. Leave every vertical
+park column, every odd-X aisle, Z6199, all chest access columns and the
+approach bands at Y168–183 clear. Only one Turtle uses each dock at a time,
+but sixteen independent leases can load concurrently. FastPipeline stages
+each manifest while that empty worker flies to its assigned chest.
+
+1. Press D during construction/flight and wait for every old worker to park
+   at the paused **next LOAD**. Do not clear the inventories or delete state
+   files. If D stopped the current LOAD at UP, resume S then request D
+   during flight to reach the next LOAD.
+2. On the host, exit with Ctrl+T. Replace the host file and update the
+   existing 25 workers remotely:
+
+       delete luna_fleet_host.lua
+       wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Host/luna_group_host.lua luna_fleet_host.lua
+       luna_fleet_host updateworkers
+
+   Wait for 25 successful INSTALLED/ALREADY acknowledgements and reboots.
+3. At the host shell, configure eight additional chest names in physical
+   order from X2151 to X2158 (example for Filipp's depot):
+
+       luna_fleet_host adddocks16 minecraft:ironchest_crystal_779 minecraft:ironchest_crystal_780 minecraft:ironchest_crystal_781 minecraft:ironchest_crystal_782 minecraft:ironchest_crystal_783 minecraft:ironchest_crystal_784 minecraft:ironchest_crystal_785 minecraft:ironchest_crystal_786
+
+       luna_fleet_host docks
+
+4. Register the 39 new IDs using their inclusive range or all 39 individual
+   IDs. Do not include an already registered ID, the host or the pocket.
+
+       luna_fleet_host expand64 6972 7010
+       luna_fleet_host positions
+       luna_fleet_host run
+
+   Keep the host paused during setup.
+5. On each NEW Turtle only, insert one coal block into any slot (the installer refuels it), and
+   execute this one-command bootstrap:
+
+       wget run https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Turtle/install.lua 6945
+
+   It downloads the worker, labels it with its own ID, registers the GPS
+   position, installs startup.lua and reboots automatically after confirmed
+   setup. A brand-new Turtle cannot receive wireless commands before it has
+   a running listener. Correctly parked new workers are automatically
+   assigned their actual free spots; if a worker is off-grid, leave it
+   running while starting the other new workers. One setup relocation at
+   a time is permitted. If an obstruction or fuel error occurs, fix it and
+   rerun the installer. Existing state files are not reset.
+6. Verify all 64 workers are online and ready, then press S. The existing
+   Pocket remote automatically supports eight pages; 9 changes pages.
+
+The original 57 waves and 5×5 maximum work-region bound are retained.
+The allocation is split into up to 64 disjoint rectangles per wave. Sparse
+waves may have fewer than 64 useful tasks. The direct convoy uses distinct
+X-axis heights for park columns and Z-axis heights for park rows, with
+eight-block synchronization barriers. At the build site, four groups of
+sixteen align from Y254 into individual lanes below the holding plane
+and descend into separate work rectangles; all nonempty workers then
+build together. The reverse sequence brings everyone back to the existing
+parks. This respects the Y255 height limit; assigning 64 individually
+stacked vertical lanes above the structure would exceed it.
+
+The host and worker checkpoints remain durable. Dock supply and recovery
+follow the same exact-count rules as eight-dock mode. The in-game operator
+must keep the full displayed work area and current flight route loaded;
+the automatic alignment gate verifies worker communication, not chunk
+loading. Do not delete checkpoints or downgrade the allocation after
+expanding. Benchmark actual speed on your server: sixteen leases can
+overlap physical loading, but the host still serializes wired transfers.
