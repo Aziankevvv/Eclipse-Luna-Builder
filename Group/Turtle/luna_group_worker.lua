@@ -970,10 +970,16 @@ end
 assert(cmd=="auto"or cmd=="recover","Unknown command")
 assert(S and S.id==B.id,"Configure group first")
 local O,D,park=S.origin,S.load and S.load.dock or S.dock,S.park
-local flight=S.parallelLane and S.parallelLane.job==S.job and S.parallelLane.y or S.expand64From and G.align64(O,S.index)or O.y+66+S.index;local dockFlight
+local flight=S.parallelLane and S.parallelLane.job==S.job and S.parallelLane.y or S.expand64From and G.align64(O,S.index)or O.y+66+S.index;local dockFlight,returnFlight
 local function useDock(d)
  D=d or S.dock
- dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2+(D.slot and D.slot-1 or 0))
+ if D.handoff then
+  assert(D.layout==16 and D.slot,"Invalid split dock")
+  returnFlight=math.max(D.y,park.y)+2+2*(D.slot-1);dockFlight=returnFlight+1
+  assert(dockFlight<=O.y+64,"Split dock lane exceeds depot height")
+ else
+  dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2+(D.slot and D.slot-1 or 0));returnFlight=dockFlight
+ end
 end
 useDock(D)
 local replies,pauseRequested,startSignal,updateRequested={},false,false,nil
@@ -1036,7 +1042,7 @@ end
 local function localRoute(inbound)
  local aisleX=D.layout==16 and park.x+1 or D.layout==8 and (D.slot<=4 and S.dock.x-1 or S.dock.x+13) or S.dock.x-1+2*(D.slot-1)
  local aisleZ=S.dock.z-1
- vertical(dockFlight);checkGPS()
+ vertical(inbound and dockFlight or returnFlight);checkGPS()
  if inbound then
   if P.z==D.z then
    if P.x~=D.x then horiz(P.x,aisleZ);horiz(D.x,aisleZ);horiz(D.x,D.z)end
@@ -1057,7 +1063,7 @@ local function travelDock()
  local ok,b=turtle.inspectDown();assert(ok and b and(b.name=="minecraft:chest"or b.name=="minecraft:trapped_chest"or b.name=="ironchest:iron_chest"or b.name=="ironchest:crystal"),"Expected dock Crystal Chest below")
 end
 local function travelPark()
- if not eq(P,park)then if D.slot then localRoute(false)else vertical(dockFlight);horiz(park.x,park.z);vertical(park.y)end end;checkGPS()
+ if not eq(P,park)then if D.handoff and P.x==park.x and P.z==park.z then vertical(park.y)elseif D.slot then localRoute(false)else vertical(dockFlight);horiz(park.x,park.z);vertical(park.y)end end;checkGPS()
 end
 local function match(it,p)return it and it.name==p.name and(it.damage or it.metadata or 0)==p.meta end
 local function counts()
@@ -1223,21 +1229,38 @@ local function cost(job)
  end;last={x=x,y=y,z=z}end
  return n
 end
+-- The chest column and the outbound lane are separate durable leases.
+-- Keep cargo on the worker; release the chest only after GPS confirms
+-- that it is no longer above that chest. Descend to the park on the
+-- lower lane while the next worker approaches on the higher one.
+local function handoffReturn()
+ if S.load.phase=="HANDOFF"then
+  checkGPS();assert(P.x==D.x and P.z==D.z-1 and P.y==returnFlight,"Handoff requires clear dock exit")
+  assert(request("release",{serial=S.serial,early=true,pos=P}).status=="OK")
+  S.load.phase="HANDOFF_RETURN";save("LOADED","Dock released; returning on lower lane",true)
+ end
+ if S.load.phase=="HANDOFF_RETURN"then
+  travelPark();checkGPS()
+  assert(request("return_done",{serial=S.serial,pos=P}).status=="OK")
+  S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At park, waiting for group",true);return true
+ end
+end
 local function loadPhase(cleanup)
  if S.loadCompletedSerial==S.serial then return end
  if not S.load then S.load={phase="IN"};save("WAITING DOCK","Waiting to load group wave",true)end
+ if S.load.phase=="HANDOFF"or S.load.phase=="HANDOFF_RETURN"then assert(D.handoff,"Split dock checkpoint missing");handoffReturn();return end
  if S.load.phase=="RELEASE"then
   assert(request("release",{serial=S.serial}).status=="OK");S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At group park",true);return
  end
- local grant=request("lease",{serial=S.serial,dockCap=3})
+ local grant=request("lease",{serial=S.serial,dockCap=3,handoffCap=1})
  assert(grant.status=="GRANTED")
  if grant.dock then
   local d=grant.dock
   assert(d.slot and d.slot>=1 and d.slot<=(d.layout==16 and 16 or d.layout==8 and 8 or 4) and d.x==S.dock.x+(d.slot<=4 and 1-d.slot or d.slot-4) and d.y==S.dock.y and d.z==S.dock.z,"Invalid dock assignment")
   if d.layout==16 then assert(d.slot==1+(park.x-(S.origin.x-22))/2,"Wrong sixteen-dock route")end
   if d.layout==8 then assert((park.x>=S.dock.x+6)==(d.slot>=5)and (park.z-(S.dock.z-8))/2+1==(d.slot<=4 and d.slot or d.slot-4),"Wrong eight-dock route")end
-  assert(not S.load.dock or (eq(S.load.dock,d)and S.load.dock.slot==d.slot and S.load.dock.layout==d.layout),"Dock changed during pickup")
-  if not S.load.dock then S.load.dock={x=d.x,y=d.y,z=d.z,slot=d.slot,layout=d.layout};save("WAITING DOCK","Dock "..d.slot.." assigned",true)end
+  assert(not S.load.dock or (eq(S.load.dock,d)and S.load.dock.slot==d.slot and S.load.dock.layout==d.layout and (S.load.dock.handoff or false)==(d.handoff or false)),"Dock changed during pickup")
+  if not S.load.dock then S.load.dock={x=d.x,y=d.y,z=d.z,slot=d.slot,layout=d.layout,handoff=d.handoff};save("WAITING DOCK","Dock "..d.slot.." assigned",true)end
   useDock(S.load.dock)
  else assert(not S.load.dock,"Host downgraded during dock trip");useDock(nil)end
  if S.load.phase=="IN"then
@@ -1278,7 +1301,13 @@ local function loadPhase(cleanup)
    assert(fuel()>= (cleanup and (D.slot and 32 or 0)+math.abs(dockFlight-D.y)+math.abs(dockFlight-park.y)+math.abs(D.x-park.x)+math.abs(D.z-park.z) or S.load.cost),"Insufficient wave fuel")
    S.load.departed=true;save("LOADED","Returning to group park",true)
   end
-  travelPark();S.load.phase="RELEASE";save("LOADED","Park reached",true)
+  if D.handoff then
+   assert(request("exitlane",{serial=S.serial}).status=="GRANTED")
+   assert(P.x==D.x and (P.z==D.z or P.z==D.z-1),"Wrong dock exit column")
+   vertical(returnFlight);checkGPS();horiz(D.x,D.z-1);checkGPS()
+   S.load.phase="HANDOFF";save("LOADED","Dock column clear",true)
+   handoffReturn();return
+  else travelPark();S.load.phase="RELEASE";save("LOADED","Park reached",true)end
  end
  assert(S.load.phase=="RELEASE")
  assert(request("release",{serial=S.serial}).status=="OK")
@@ -1291,6 +1320,43 @@ local function deferParkCorrection(p)
  if p.parkFixCap~=1 or not S.expand64From or eq(P,park)then return false end
  if P.x<O.x-23 or P.x>O.x+9 or P.z<S.dock.z-9 or P.z>S.dock.z-1 or P.y<S.dock.y or P.y>O.y+94 then return false end
  checkGPS();sleep(.2);checkGPS();save("PARK CHECK","Mispark detected; waiting for safe depot correction",true);return true
+end
+-- Travel continuously within ten normalized blocks of the slowest
+-- worker. A granted endpoint never permits a turn or vertical movement.
+-- GPS validates each endpoint, and the saved progress floor survives reboot.
+local function pacedTravel(p)
+ local axis=p.axis;local startDx,startDz=C.integer(p.startDx),C.integer(p.startDz)
+ local length,dir=C.integer(p.length),C.integer(p.paceDir)
+ assert((axis=="x"or axis=="z")and startDx and startDz and length and length>0 and (dir==1 or dir==-1),"Invalid paced cruise")
+ assert(p.dx==startDx+(axis=="x"and dir*length or 0)and p.dz==startDz+(axis=="z"and dir*length or 0),"Invalid cruise endpoint")
+ local x0,z0=park.x+startDx,park.z+startDz
+ local function progress()
+  assert(P.y==G.cruise64(O,park,axis)and (axis=="x"and P.z==z0 or axis=="z"and P.x==x0),"Wrong cruise lane")
+  local q=dir*(P[axis]-(axis=="x"and x0 or z0))
+  assert(q>=0 and q<=length,"Outside paced cruise segment");return q
+ end
+ local q=progress()
+ local checkpoint=S.paceTravel
+ if checkpoint and checkpoint.serial==S.serial then assert(q>=checkpoint.progress,"GPS cruise position moved backwards")end
+ local verified=-1
+ while q<length do
+  guard()
+  if verified~=q then
+   checkGPS();S.paceTravel={serial=S.serial,progress=q}
+   save("MOVE64","Cruise "..q.." / "..length,true);verified=q
+  end
+  local r=request("pace",{serial=S.serial,pos=P,at=q},true);guard()
+  local limit=r and r.status=="OK"and r.at==q and C.integer(r.limit)or nil
+  if limit then
+   assert(limit>=q and limit<=length and limit<=q+10,"Invalid cruise pace credit")
+   if limit>q then
+    S.status="MOVE64";S.detail="Cruise "..q.." / "..length.." (10-block tolerance)"
+    horiz(x0+(axis=="x"and dir*limit or 0),z0+(axis=="z"and dir*limit or 0))
+    q=progress()
+   else S.status="PACE WAIT";S.detail=r.detail;send(false);sleep(.3)end
+  else sleep(.3)end
+ end
+ checkGPS();S.paceTravel={serial=S.serial,progress=length};save("MOVE64","Cruise endpoint verified",true)
 end
 local function doPhase(p)
  local kind=p.phase;local job=p.job
@@ -1311,8 +1377,10 @@ local function doPhase(p)
  elseif kind=="XLANE"or kind=="ZLANE"then
   vertical(G.cruise64(O,park,kind=="XLANE"and"x"or"z"));checkGPS()
  elseif kind=="MOVE64"then
-  assert(P.y==G.cruise64(O,park,p.axis),"Wrong cruise lane")
-  horiz(park.x+p.dx,park.z+p.dz);checkGPS()
+  if p.paced then pacedTravel(p)else
+   assert(P.y==G.cruise64(O,park,p.axis),"Wrong cruise lane")
+   horiz(park.x+p.dx,park.z+p.dz);checkGPS()
+  end
  elseif kind=="ALIGN_LANES"then
   assert(S.parallelLane and S.parallelLane.job==job,"Missing parallel lane")
   local dx,dz=G.translation64(O,{x=S.dock.x,z=S.dock.z-8},job)
@@ -1483,7 +1551,7 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1,parkFixCap=1},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1,parkFixCap=1,paceCap=1,handoffCap=1},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="PARK_CHECK"and not pauseRequested then

@@ -500,7 +500,7 @@ plans were checked for same-height intersections; actual server speed
 depends on chunk loading, wireless latency and Turtle movement time.
 
 
-### Automatic depot position correction (latest)
+### Automatic depot position correction
 
 At the next safe parked LOAD boundary and before departure after loading,
 the host automatically verifies each of the 64 workers' actual GPS
@@ -520,3 +520,35 @@ also recover from an incorrect dock column via the assigned approach lane.
 
 Update the host and all workers with the normal wireless `updateworkers`
 command. The Pocket remote does not need updating.
+
+
+### Continuous convoy cruise and separate loading lanes (latest)
+
+At the next safe LOAD boundary, the former eight-block barriers on each
+straight 64-worker cruise leg are merged into one leg. Individual workers
+receive permission to move no more than ten blocks ahead of the slowest
+worker's confirmed travel progress (relative to its own formation slot).
+Missing or stale reports are conservative; a stopped worker cannot be left
+behind. Workers continue without a whole-fleet stop every eight blocks.
+The actual lane geometry is unchanged. At turns, alignment, descent,
+building and arrival, the original strict barriers remain. The route and
+progress floor are saved across restarts.
+
+Each of the sixteen dock slots now has two distinct heights: outgoing
+(return) Y168, 170, ... 198, with its incoming lane one block higher
+(Y169, 171, ... 199 at the current Y166 depot). Other slots never share a
+lane height. Keep all of this depot airspace clear and loaded. A worker
+secures a dedicated return-lane lease before leaving a chest, verifies
+that it has cleared the chest column, and immediately releases the chest
+for the next worker. The outgoing worker continues on its lower lane.
+The new incoming worker approaches on its upper lane and can load while
+the previous worker returns. It waits at the chest if the lower return
+lane is still occupied. Both leases survive a restart and are released
+only after GPS-confirmed safe handoff/arrival. The 16 parallel docks and
+FastPipeline manifest prefetch are preserved.
+
+Install the normal host/worker update once. Existing partially completed
+waves and dock trips finish under the old schedule; the new schedule
+activates automatically at the next safe LOAD. The Pocket remote, park
+assignments, saved inventory manifests and construction progress stay
+unchanged.

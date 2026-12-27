@@ -555,10 +555,29 @@ local function steps64(origin,parks,job,parallelRoutes)
  s[#s+1]={kind="XLANE"};travel("x",0)
  s[#s+1]={kind="PARK"};return s
 end
-function G.steps(origin,parks,job,rowsFrom,parallel64From)
+-- Merge only contiguous straight MOVE64 segments. The stored wave
+-- schedule selects this mode once, never during an in-flight wave.
+function G.pacedSteps(raw)
+ local out,dx,dz={},0,0;local i=1
+ while i<=#raw do
+  local p=raw[i]
+  if p.kind=="MOVE64"then
+   local axis=p.axis;local first,last=i,i
+   while raw[last+1]and raw[last+1].kind=="MOVE64"and raw[last+1].axis==axis do last=last+1 end
+   local q=raw[last];local n=math.abs((axis=="x"and q.dx or q.dz)-(axis=="x"and dx or dz))
+   local dir=(axis=="x"and q.dx-dx or q.dz-dz)>0 and 1 or -1
+   assert(n>0,"Empty cruise run")
+   out[#out+1]={kind="MOVE64",axis=axis,dx=q.dx,dz=q.dz,startDx=dx,startDz=dz,length=n,dir=dir,paced=true}
+   dx,dz=q.dx,q.dz;i=last+1
+  else out[#out+1]=p;i=i+1 end
+ end
+ return out
+end
+function G.steps(origin,parks,job,rowsFrom,parallel64From,paceFrom)
  if #parks==64 then
   local routes=parallel64From and job>=parallel64From and G.parallel64(origin,parks,job)
-  return steps64(origin,parks,job,routes)
+  local raw=steps64(origin,parks,job,routes)
+  return paceFrom and job>=paceFrom and G.pacedSteps(raw)or raw
  end
  if rowsFrom and job>=rowsFrom and #parks==25 then return rowSteps(origin,parks,job)end
  local a=parks[1];local b=G.formation(origin,job,1)
@@ -1255,6 +1274,24 @@ if S.expand64From and not S.parallel64From then
  for _,id in ipairs(S.ids)do if (S.lastReleased[id]or 0)>=S.serial then untouched=false end end
  S.parallel64From=untouched and S.job or S.job+1;persist()
 end
+-- A merged cruise changes phase serials, so start at the next untouched
+-- LOAD, never change the meaning of an already committed phase.
+if S.expand64From and not S.paceFrom then
+ local untouched=S.step==1 and not S.relocating and not S.lease and not S.supply
+  and not next(S.dockLeases or {})and not next(S.acks)
+ for _,id in ipairs(S.ids)do if (S.lastReleased[id]or 0)>=S.serial then untouched=false end end
+ S.paceFrom=untouched and S.job or S.job+1;persist()
+end
+-- Separate inbound/outbound altitude pairs are introduced only at a
+-- safe LOAD boundary, never while an old single-lane dock trip is active.
+if S.docks and #S.docks==16 and not S.handoffFrom then
+ local untouched=S.step==1 and not S.relocating and not S.lease and not S.supply
+  and not next(S.dockLeases or {}) and not next(S.acks)
+ for _,id in ipairs(S.ids)do if (S.lastReleased[id]or 0)>=S.serial then untouched=false end end
+ S.handoffFrom=untouched and S.job or S.job+1;persist()
+end
+S.returnLeases=S.returnLeases or {};S.lastReturned=S.lastReturned or {}
+local function handoffEnabled()return S.docks and #S.docks==16 and S.handoffFrom and S.job>=S.handoffFrom end
 local function activeRowsFrom()
  if S.job>=S.directFrom then return nil end
  return S.rowsFrom
@@ -1278,7 +1315,7 @@ local stepsCache,stepsJob
 local function step()
  if S.relocating then return {kind="RELOCATE",parkY=S.relocating.y}end
  if S.job>#G.jobs then return {kind="CLEANUP"}end
- if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom(),S.parallel64From);stepsJob=S.job end
+ if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom(),S.parallel64From,S.paceFrom);stepsJob=S.job end
  return stepsCache[S.step]
 end
 -- Automatic park audit. No flight/transfer phase is abandoned. At a parked
@@ -1307,7 +1344,7 @@ end
 if S.parkAudit then S.parkAudit.seen={};S.parkAudit.verified={} end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
- assert(not S.lease and not next(S.dockLeases or {}),"Cannot advance while a dock lease is held")
+ assert(not S.lease and not next(S.dockLeases or {})and not next(S.returnLeases),"Cannot advance while a loading or return lane lease is held")
  local wasActive=S.active
  local finished=step().kind
  if S.relocating then
@@ -1489,6 +1526,39 @@ local function newSetup(id,idx,m)
  assert(best,"No unoccupied new-worker park; check physical positions")
  claim(best);S.setupLease=id;persist();return idx,true
 end
+-- Credit a worker only for progress on its assigned fixed-height lane.
+-- Inactive workers ACK immediately; missing reports count as zero.
+local paceSerial,paceReports=nil,{}
+local function cruiseProgress(p,i,pos)
+ if type(pos)~="table"or not C.integer(pos.x)or not C.integer(pos.y)or not C.integer(pos.z)then return nil end
+ local park=S.parks[i]
+ if pos.y~=G.cruise64(S.origin,park,p.axis)then return nil end
+ if p.axis=="x"and pos.z~=park.z+p.startDz or p.axis=="z"and pos.x~=park.x+p.startDx then return nil end
+ local start=p.axis=="x"and park.x+p.startDx or park.z+p.startDz
+ local q=p.dir*(pos[p.axis]-start)
+ if q<0 or q>p.length then return nil end
+ return q
+end
+local function cruiseLimit(id,idx,p,pos)
+ if paceSerial~=S.serial then paceSerial=S.serial;paceReports={}end
+ local progress=assert(cruiseProgress(p,idx,pos),"GPS outside paced cruise lane")
+ local old=paceReports[id]
+ if old and progress<old then return progress,progress end -- delayed earlier request gets no additional credit
+ paceReports[id]=progress
+ local rear=p.length
+ for i,peer in ipairs(S.ids)do
+  if not S.acks[peer]then
+   local r=S.reports[peer]
+   local observed=r and r.serial==S.serial and cruiseProgress(p,i,r.pos)or nil
+   -- Status updates are dead-reckoned only after successful movement.
+   -- Ignore old phase reports; after restart a lower estimate is safe.
+   local n=math.max(paceReports[peer]or 0,observed or 0)
+   if peer==id then n=progress end
+   if n<rear then rear=n end
+  end
+ end
+ return math.max(progress,math.min(p.length,rear+10)),rear
+end
 local function onMessage(id,m)
  local idx=indexOf(id);if not idx or type(m)~="table"then return end
  if m.kind=="config"then
@@ -1556,9 +1626,11 @@ local function onMessage(id,m)
   end
   if p.kind=="RELOCATE"and m.parkCap~=2 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before relocating parks"});return end
   local routes=S.parallel64From and S.job>=S.parallel64From and S.job<=#G.jobs and G.parallel64(S.origin,S.parks,S.job)
+  if handoffEnabled()and (p.kind=="LOAD"or p.kind=="CLEANUP")and m.handoffCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for split dock lanes"});return end
+  if p.paced and m.paceCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for paced cruise"});return end
   if routes and m.alignCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for parallel alignment"});return end
   local lane=routes and routes[idx]or nil
-  reply(id,{kind="poll_reply",status="GO",parkFixCap=#S.ids==64 and 1 or nil,serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
+  reply(id,{kind="poll_reply",status="GO",parkFixCap=#S.ids==64 and 1 or nil,serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,paced=p.paced,startDx=p.startDx,startDz=p.startDz,length=p.length,paceDir=p.dir,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
  end
  if m.kind=="parkcheck"then
   local a=S.parkAudit
@@ -1597,7 +1669,7 @@ local function onMessage(id,m)
  if m.kind=="ack"then
   if serial<S.serial or S.complete then reply(id,{kind="ack_reply",serial=serial,status="OK"});return end
   assert(serial==S.serial and S.ready[id]~=nil,"Invalid barrier acknowledgement")
-  local p=step();if p.kind=="LOAD"or p.kind=="CLEANUP"then assert((S.lastReleased[id]or 0)==serial,"Dock trip not released")end
+  local p=step();if p.kind=="LOAD"or p.kind=="CLEANUP"then assert((S.lastReleased[id]or 0)==serial,"Dock trip not released");if handoffEnabled()then assert((S.lastReturned[id]or 0)==serial,"Return lane not released at verified park")end end
   if not S.acks[id]then
    local count=C.integer(m.done);assert(count and count>=(S.progress[id]or 0)and count<=135248,"Invalid progress")
    S.progress[id]=count;S.acks[id]=true;persist()
@@ -1605,12 +1677,29 @@ local function onMessage(id,m)
   advance()
   reply(id,{kind="ack_reply",serial=serial,status="OK"});return
  end
+ if m.kind=="pace"then
+  local function result(status,limit,detail)reply(id,{kind="pace_reply",serial=serial,status=status,limit=limit,at=m.at,detail=detail})end
+  if not S.active or serial~=S.serial or S.acks[id]then result("WAIT",nil,"Paused or cruise complete");return end
+  local p=step();assert(p.kind=="MOVE64"and p.paced,"No paced cruise phase")
+  local limit,rear=cruiseLimit(id,idx,p,m.pos)
+  result("OK",limit,"Convoy rear "..rear.." / "..p.length);return
+ end
+ if m.kind=="return_done"then
+  if (S.lastReturned[id]or 0)>=serial then reply(id,{kind="return_done_reply",serial=serial,status="OK"});return end
+  assert(serial==S.serial and S.ready[id]~=nil and handoffEnabled(),"Wrong return phase")
+  local slot=dockSlot(id);local ret=S.returnLeases[slot]
+  assert(ret and ret.id==id and ret.serial==serial and (S.lastReleased[id]or 0)>=serial,"No matching outbound lane")
+  assert(samePos(m.pos,S.parks[idx]),"Return must reach assigned GPS park")
+  S.returnLeases[slot]=nil;S.lastReturned[id]=serial;persist()
+  reply(id,{kind="return_done_reply",serial=serial,status="OK"});return
+ end
  local released=S.lastReleased[id]or 0
  if m.kind=="release"and serial<=released then reply(id,{kind="release_reply",serial=serial,status="OK"});return end
  assert(serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong dock phase")
  local p=step();assert(p.kind=="LOAD"or p.kind=="CLEANUP","Dock closed during group flight/build")
  local slot=dockSlot(id);local d=dockInfo(slot);local lease=leaseFor(slot)
  if m.kind=="lease"then
+  if handoffEnabled()and m.handoffCap~=1 then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Update worker for split dock lanes"});return end
   if S.docks and (not (m.dockCap==3 or #S.docks<=8 and m.dockCap==2 or #S.docks==4 and m.dockCap==1))then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Update worker for "..#S.docks.." docks"});return end
   if not lease then
    if S.docks then
@@ -1628,11 +1717,24 @@ local function onMessage(id,m)
    end
   elseif not S.docks and lease.id~=id then if not queued[id]then queue[#queue+1]=id end;queued[id]=os.clock()end
   lease=leaseFor(slot)
-  reply(id,{kind="lease_reply",serial=serial,status=lease and lease.id==id and lease.serial==serial and"GRANTED"or"WAIT",dock=S.docks and {slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z,layout=#S.docks>=8 and #S.docks or nil}or nil,pipeline=S.docks and #S.docks>=8 and (m.dockCap==2 or m.dockCap==3) or nil,detail=S.docks and("Dock "..slot)or nil});return
+  reply(id,{kind="lease_reply",serial=serial,status=lease and lease.id==id and lease.serial==serial and"GRANTED"or"WAIT",dock=S.docks and {slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z,layout=#S.docks>=8 and #S.docks or nil,handoff=handoffEnabled()and m.handoffCap==1 or nil}or nil,pipeline=S.docks and #S.docks>=8 and (m.dockCap==2 or m.dockCap==3) or nil,detail=S.docks and("Dock "..slot)or nil});return
  end
  assert(lease and lease.id==id and lease.serial==serial,"No matching dock lease")
  local batch=batchFor(slot);local cfg=dockConfig(slot)
+ if m.kind=="exitlane"then
+  assert(handoffEnabled(),"No separate outbound lane")
+  local ret=S.returnLeases[slot]
+  if not ret then S.returnLeases[slot]={id=id,serial=serial};persist();ret=S.returnLeases[slot]end
+  reply(id,{kind="exitlane_reply",serial=serial,status=ret.id==id and ret.serial==serial and"GRANTED"or"WAIT",detail="Waiting for clear outbound dock lane"});return
+ end
  if m.kind=="release"then
+  if m.early then
+   assert(handoffEnabled(),"Early handoff not enabled")
+   local ret=S.returnLeases[slot]
+   assert(ret and ret.id==id and ret.serial==serial,"No matching outbound lane")
+   local exitY=math.max(d.pos.y,S.parks[idx].y)+2+2*(slot-1)
+   assert(samePos(m.pos,{x=d.pos.x,y=exitY,z=d.pos.z-1}),"Worker has not cleared the dock column")
+  elseif handoffEnabled()then error("Split dock must use verified early handoff",0)end
   assert(not batch or batch.status=="READY","Pending batch")
   if not batch then M.clearStage(cfg)else local contents=M.list(d.pickup);for i=1,16 do assert(not contents[i],"Staged materials still in dock")end end
   S.lastReleased[id]=serial
@@ -1672,7 +1774,7 @@ local function handle(id,m)
  if not indexOf(id)or type(m)~="table"then return end
  local ok,err=pcall(onMessage,id,m)
  if not ok then
-  local kind=({parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  local kind=({exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
   if kind then local msg=tostring(err);local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end
