@@ -242,7 +242,7 @@ if cmd=="setup" then
  local ok,b=turtle.inspectDown();assert(ok and b and (b.name=="minecraft:chest" or b.name=="minecraft:trapped_chest" or (b.name=="ironchest:iron_chest" or b.name=="ironchest:crystal")),"Place Crystal Chest below Turtle; found "..tostring(b and b.name))
  assert(turtle.getFuelLevel()=="unlimited" or turtle.getFuelLevel()>=2,"Give Turtle a little starting fuel manually")
  for i=1,16 do assert(turtle.getItemCount(i)==0,"Empty all 16 Turtle slots first") end
- S={seq=0,id=B.id,host=host,origin={x=x,y=y,z=z},start=p,pos=p,r=1,off=0,done=0,status="READY",active=false}
+ S={seq=0,id=B.id,host=host,origin={x=x,y=y,z=z},start={x=p.x,y=p.y,z=p.z},pos={x=p.x,y=p.y,z=p.z},r=1,off=0,done=0,status="READY",active=false}
  C.save(base,S); print("Setup saved. Start from host or run luna_worker run.")
  return
 end
