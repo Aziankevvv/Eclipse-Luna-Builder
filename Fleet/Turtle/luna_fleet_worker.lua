@@ -264,7 +264,7 @@ end
 local S=C.load(base)
 local function help()
  print("luna_fleet_worker setup HOST_ID | repark HOST_ID")
- print("luna_fleet_worker run | auto | status | stock")
+ print("luna_fleet_worker run | auto | status | stock | recover")
  print("Host sends Start / Pause. Never move a running Turtle.")
 end
 if cmd=="help" then help();return end
@@ -307,7 +307,7 @@ if cmd=="setup" or cmd=="repark"then
  else S={seq=0,id=B.id,host=host,index=cfg.index,count=cfg.count,prefix=cfg.prefix,origin=cfg.origin,start=cfg.dock,park=cfg.park,pos=p,r=1,off=0,done=0,status="READY",active=false} end
  C.save(base,S);C.save(base,S);print("Sector "..S.index.." configured. Park "..C.pos(p));return
 end
-assert(cmd=="run" or cmd=="auto","Unknown command")
+assert(cmd=="run" or cmd=="auto" or cmd=="recover","Unknown command")
 assert(S and S.id==B.id,"Configure first, or restore matching blueprint")
 verifyBlueprint()
 F.partition(B,S.count,S.index,S.prefix);R=#B.runs/10;verifyBlueprint()
@@ -326,7 +326,7 @@ local pauseRequested=false
 local operating=false
 local function send(force)
  if force or os.clock()-lastReport>=1 then
-  rednet.send(S.host,{kind="status",park=S.park,index=S.index,prefix=S.prefix,id=S.id,origin=O,start=S.start,pos=P or S.pos,last=S.last,r=S.r,off=S.off,done=S.done,total=B.total,status=S.status,active=S.active,detail=S.detail,fuel=turtle.getFuelLevel(),seq=S.seq},C.proto)
+  rednet.send(S.host,{kind="status",pickupVersion=2,park=S.park,index=S.index,prefix=S.prefix,id=S.id,origin=O,start=S.start,pos=P or S.pos,last=S.last,r=S.r,off=S.off,done=S.done,total=B.total,status=S.status,active=S.active,detail=S.detail,fuel=turtle.getFuelLevel(),seq=S.seq},C.proto)
   lastReport=os.clock()
  end
 end
@@ -492,7 +492,7 @@ local function rpc(kind,status)
  local serial=S.trip.serial;local rk=kind.."_reply"
  repeat
   guard();replies[rk]=nil
-  rednet.send(S.host,{kind=kind,park=S.park,id=S.id,serial=serial,need=kind=="supply"and S.trip.need or nil},C.proto)
+  rednet.send(S.host,{kind=kind,pickupVersion=2,park=S.park,id=S.id,serial=serial,need=kind=="supply"and S.trip.need or nil},C.proto)
   local deadline=os.clock()+4
   repeat guard();if replies[rk]then break end;sleep(.2)until os.clock()>=deadline
   local m=replies[rk]
@@ -516,14 +516,27 @@ local function collect()
  local function complete()for k,n in pairs(need)do if(have[k]or 0)~=n then return false end end;return true end
  while not complete()do
   guard()
-  local free;local materialDone=true
-  for k,n in pairs(need)do if k~=17 and(have[k]or 0)~=n then materialDone=false;break end end
-  if materialDone then free=16 else for i=1,15 do if turtle.getItemCount(i)==0 then free=i;break end end end
+  -- CC:Tweaked 1.89.2 combines matching stacks across the entire chest.
+  -- Never request more than the remaining quantity of the first staged item.
+  local nextK
+  for k=1,17 do if need[k]and(have[k]or 0)<need[k]then nextK=k;break end end
+  assert(nextK,"Missing pickup item")
+  local free;local desired=nextK==17 and fuelItem or B.palette[nextK]
+  if nextK==17 then free=16
+  else
+   for i=1,15 do if match(turtle.getItemDetail(i),desired)and turtle.getItemCount(i)<64 then free=i;break end end
+   if not free then for i=1,15 do if turtle.getItemCount(i)==0 then free=i;break end end end
+  end
   assert(free,"Pickup fragments exceed safe slots")
-  turtle.select(free);assert(turtle.suckDown(64),"Dock empty before batch complete")
-  local new=inventoryCounts();local gained=0
-  for k,n in pairs(new)do assert(need[k]and n<=need[k],"Wrong/excess material delivered");gained=gained+n-(have[k]or 0)end
-  assert(gained>0,"No pickup transfer progress");have=new
+  local request=math.min(need[nextK]-(have[nextK]or 0),64-turtle.getItemCount(free))
+  assert(request>0,"No room for remaining pickup item")
+  turtle.select(free);assert(turtle.suckDown(request),"Dock empty before batch complete")
+  local new=inventoryCounts()
+  local gained=(new[nextK]or 0)-(have[nextK]or 0)
+  assert(gained>0 and gained<=request,"Wrong count for "..desired.label)
+  for k,n in pairs(new)do assert(need[k]and n<=need[k]and (k==nextK or n==(have[k]or 0)),"Wrong/excess material delivered")end
+  for k,n in pairs(have)do if k~=nextK then assert(new[k]==n,"Inventory changed unexpectedly")end end
+  have=new
  end
  checkManifest(have,need,{})
 end
@@ -606,6 +619,44 @@ local function build()
  save("RETURNING","Returning unused materials to shared dock")
  if not S.finalReturned then refill(true)end
  S.active=false;save("COMPLETE","Sector verified; parked safely")
+end
+if cmd=="recover"then
+ assert(not S.active,"Pause all Turtles on the fleet host first")
+ assert(S.trip and(S.trip.phase=="PICKUP"or S.trip.phase=="FINAL_PICKUP"),"Recovery is only for an interrupted material pickup")
+ P=locate();assert(P.x==dockX and P.y==dockY and P.z==fuelZ,"Recovery requires Turtle directly above its dock; current "..C.pos(P))
+ assertStockChest()
+ local function direct(kind,want)
+  local serial=S.trip.serial
+  for attempt=1,5 do
+   rednet.send(S.host,{kind=kind,pickupVersion=2,park=S.park,id=S.id,serial=serial,need=S.trip.need},C.proto)
+   local deadline=os.clock()+4
+   while os.clock()<deadline do
+    local id,m=rednet.receive(C.proto,math.max(0,deadline-os.clock()))
+    if id==S.host and type(m)=="table"and m.kind==kind.."_reply"and m.serial==serial then
+     assert(m.status==want,m.detail or ("Host replied "..tostring(m.status)));return m
+    elseif not id then break end
+   end
+  end
+  error("Host did not acknowledge recovery; no cursor changed",0)
+ end
+ direct("lease","GRANTED")
+ -- Validate all inventory items first, including an unexpected known block
+ -- in the fuel slot, then return them physically. No staged item is deleted.
+ for i=1,16 do
+  local it=turtle.getItemDetail(i)
+  if it then
+   local known=match(it,fuelItem)
+   for _,p in ipairs(B.palette)do if match(it,p)then known=true;break end end
+   assert(known,"Unknown item in slot "..i.."; remove it manually")
+  end
+ end
+ for i=1,16 do
+  if turtle.getItemCount(i)>0 then turtle.select(i);assert(turtle.dropDown(),"Dock full during recovery");assert(turtle.getItemCount(i)==0,"Dock full during recovery")end
+ end
+ direct("recover","OK")
+ save("PAUSED","Dock manifest restored; press S on host to retry pickup")
+ print("RECOVERED. Saved progress "..S.done.." blocks; reboot after all workers are updated.")
+ return
 end
 if cmd=="run" and S.status~="COMPLETE" then S.active=true;pauseRequested=false;save("READY","Manual resume requested")end
 local function operate()

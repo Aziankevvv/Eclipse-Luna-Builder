@@ -83,3 +83,15 @@ If a worker is blocked or unloaded while holding the lease, the rest wait for th
 ## Validation
 
 Local Lua simulation used the real host and worker entry points, strict legacy serialization, finite fuel, a single shared inventory and collision checks. Eight workers preserved the first 526 blocks and placed exactly 134,722 remaining blocks; the final world matched all 135,248 planned blocks. Host/worker restart during material pickup, power loss after placement, and lost release acknowledgement were exercised. Live Tekkit SMP testing remains necessary.
+
+## Recover an interrupted pickup
+
+If the dock is emptied or a legacy ComputerCraft pickup fetched too many matching blocks, the lease holder stops with a manifest mismatch. **Do not clear state files, manually release the lease, or restart construction blindly.** Pause all workers (P), stop their startup loops, replace the host and all worker program files with the latest release, and restart the host dashboard. The updated workers take the exact remaining count, including partial stacks from a shared chest. The host rejects outdated worker versions.
+
+On the paused lease owner only, when it is directly above the dock and the saved trip is PICKUP or FINAL_PICKUP, run:
+
+```text
+luna_fleet_worker recover
+```
+
+The program verifies ownership, GPS, all cargo, and the saved manifest; it returns its inventory into the same chest and resets only the pending material staging phase. The construction cursor, completed blocks, fleet registration, and lease remain intact. If the chest is full, or an unknown cargo item is present, recovery stops without deleting anything. After RECOVERED, reboot the updated workers and press S to resume.

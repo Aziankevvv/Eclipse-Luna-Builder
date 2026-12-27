@@ -359,6 +359,7 @@ local function onMessage(id,m)
   end
   return
  end
+ assert(m.pickupVersion==2,"Update luna_fleet_worker.lua before using the dock")
  local serial=C.integer(m.serial);assert(serial and serial>=1,"Invalid trip serial")
  local released=S.lastReleased[id]or 0
  if m.kind=="lease"then
@@ -374,6 +375,16 @@ local function onMessage(id,m)
   end
   local ok=S.lease and S.lease.id==id and S.lease.serial==serial
   reply(id,{kind="lease_reply",serial=serial,status=ok and"GRANTED"or"WAIT"});return
+ elseif m.kind=="recover"then
+  assert(S.lease and S.lease.id==id and S.lease.serial==serial,"No matching dock lease")
+  local p=S.reports[id]
+  assert(p and(p.status=="PAUSED"or p.status=="BLOCKED")and p.pos and p.pos.x==S.dock.x and p.pos.y==S.dock.y and p.pos.z==S.dock.z,"Pause lease owner directly above the dock first")
+  local _,amount=M.makeManifest(m.need,palette)
+  assert(S.supply and M.same(S.supply.need,amount),"No matching saved material request")
+  -- The operator explicitly requested recovery from the paused worker after
+  -- it returned its inventory. Re-archive leftovers and stage only on resume.
+  S.supply.status="PREP";persist()
+  reply(id,{kind="recover_reply",serial=serial,status="OK"});return
  elseif m.kind=="release"then
   if serial<=released then reply(id,{kind="release_reply",serial=serial,status="OK"});return end
   assert(S.lease and S.lease.id==id and S.lease.serial==serial,"No matching transit lease")
@@ -415,9 +426,16 @@ local function draw(t)
  row(1," ECLIPSE LUNA | FLEET CONTROL",colors.white,colors.blue)
  row(2,("%d / 135248 blocks (%.2f%%)"):format(total,100*total/135248),colors.lime)
  row(3," Dock: "..(S.lease and("Turtle "..S.lease.id)or"AVAILABLE").." | Complete "..ready.."/"..S.count,colors.yellow)
+ for y=4,h-2 do row(y,"")end
  for i,id in ipairs(S.ids)do
   local p=S.reports[id]or{};local online=lastSeen[id]and os.clock()-lastSeen[id]<10
-  row(i+4,("%d [%d] %s %d/%d"):format(i,id,online and(p.status or "READY")or"OFFLINE",p.done or 0,p.total or 0),online and colors.cyan or colors.orange)
+  row(i+4,("%d [%d] %s %d/%d"):format(i,id,online and(p.pickupVersion==2 and(p.status or "READY")or"UPDATE NEEDED")or"OFFLINE",p.done or 0,p.total or 0),online and(p.status=="BLOCKED"and colors.red or colors.cyan)or colors.orange)
+ end
+ local p=S.lease and S.reports[S.lease.id]
+ if p and p.detail then
+  local y=S.count+5
+  if y<=h-2 then row(y," Dock worker GPS: "..C.pos(p.pos),colors.lightGray);y=y+1 end
+  local detail=tostring(p.detail);while #detail>0 and y<=h-2 do row(y,detail:sub(1,w),p.status=="BLOCKED"and colors.red or colors.yellow);detail=detail:sub(w+1);y=y+1 end
  end
  row(h-1," [S] START ALL  [P] PAUSE ALL  [R] STATUS",colors.white,colors.blue)
  row(h," One shared dock | GPS sector isolation",colors.lightGray)
@@ -430,7 +448,7 @@ local function receive()
   if indexOf(id)and type(m)=="table"then
    local ok,err=pcall(onMessage,id,m)
    if not ok then
-    local kind=({lease="lease_reply",supply="supply_reply",release="release_reply"})[m.kind]
+    local kind=({lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
     if kind then reply(id,{kind=kind,serial=m.serial,status="ERROR",detail=tostring(err)})end
    end
   end
