@@ -369,10 +369,12 @@ return {
 end)()
 palette[17]={name="minecraft:coal_block",meta=0,label="Block of Coal"}
 local A={...};local cmd=A[1]or"help";local base="luna_group_host_state"
+local REMOTE="eclipse.luna.builder.group.remote.v1"
 local S=C.load(base)
 local function help()
  print("luna_group_host setup GATHERED")
  print("luna_group_host positions | status | run")
+ print("luna_group_host remote POCKET_ID | remote off")
  print("S=start/resume, P=pause, 1-8=details, 0=automatic")
 end
 if cmd=="help"then help();return end
@@ -393,7 +395,19 @@ assert(S,"Run group setup GATHERED first")
 local function indexOf(id)for i,n in ipairs(S.ids)do if id==n then return i end end end
 local function positions()for i,id in ipairs(S.ids)do print(id.." => "..C.pos(S.parks[i]))end;print("Dock: "..C.pos(S.dock))end
 if cmd=="positions"then positions();return end
-if cmd=="status"then print(textutils.serialize(S));return end
+if cmd=="status"then
+ local report={};for k,v in pairs(S)do report[k]=v end
+ if S.remote then report.remote={id=S.remote.id,lastNonce=S.remote.lastNonce}end
+ print(textutils.serialize(report));return
+end
+if cmd=="remote"then
+ if A[2]=="off"then S.remote=nil;C.save(base,S);C.save(base,S);print("Remote access disabled");return end
+ local id=C.integer(A[2]);assert(id and id>=0 and id~=os.getComputerID()and not indexOf(id),"Enter Advanced Ender Pocket Computer ID")
+ local seed=(os.epoch and os.epoch("utc")or math.floor(os.clock()*1000)+os.getComputerID())%2147483647
+ math.randomseed(seed);local key=string.format("%08d",math.random(0,99999999))
+ S.remote={id=id,key=key,lastNonce=0};C.save(base,S);C.save(base,S)
+ print("Pocket ID: "..id);print("Pairing code: "..key);print("Keep this code private; enter it on your pocket.");return
+end
 assert(cmd=="run","Unknown command")
 C.modem()
 local function persist()C.save(base,S);C.save(base,S)end
@@ -523,10 +537,44 @@ local function handle(id,m)
  end
 end
 local function command(action)
+ local accepted=true
  if action=="start"then
-  if not S.complete and allReady()then S.active=true;S.waitingRegion=nil;persist()else print("Awaiting all eight ready workers")end
- elseif action=="pause"then S.active=false;persist()end
- for _,id in ipairs(S.ids)do reply(id,{kind="command",action=action})end
+  if not S.complete and allReady()then S.active=true;S.waitingRegion=nil
+  else accepted=false end
+ elseif action=="pause"then S.active=false end
+ if action=="start"or action=="pause"then persist()end
+ if accepted then for _,id in ipairs(S.ids)do reply(id,{kind="command",action=action})end
+ else print("Awaiting all eight ready workers or construction complete")end
+ return accepted
+end
+local function remoteState()
+ local total=baseline();local workers={}
+ for i,id in ipairs(S.ids)do
+  local p=S.reports[id]or{};local online=lastSeen[id]and os.clock()-lastSeen[id]<10
+  local done=math.max(S.progress[id]or 0,p.done or 0);total=total+done
+  workers[i]={id=id,done=done,status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY")),detail=p.detail,fuel=p.fuel}
+  if p.pos then workers[i].pos={x=p.pos.x,y=p.pos.y,z=p.pos.z}end
+ end
+ local r=S.job<=#G.jobs and G.region(S.origin,S.job)or nil
+ return{kind="remote_reply",status="OK",lastNonce=S.remote.lastNonce,active=S.active,complete=S.complete,waitingRegion=S.waitingRegion or false,phase=S.complete and"COMPLETE"or step().kind,job=math.min(S.job,#G.jobs),jobs=#G.jobs,total=total,target=135248,cx=r and r.x/16,cz=r and r.z/16,workers=workers,dockID=S.lease and S.lease.id}
+end
+local function remoteHandle(id,m)
+ if not S.remote or id~=S.remote.id or type(m)~="table"or m.key~=S.remote.key then return end
+ local result
+ if m.action=="start"or m.action=="pause"then
+  local nonce=C.integer(m.nonce)
+  if not nonce or nonce<1 or nonce<S.remote.lastNonce then result="STALE COMMAND"
+  elseif nonce==S.remote.lastNonce then
+   if m.action~=S.remote.lastAction then result="STALE COMMAND"else result=S.remote.lastResult or"ALREADY ACKNOWLEDGED"end
+  else
+   S.remote.lastNonce=nonce;S.remote.lastAction=m.action
+   -- Commit nonce and requested state together before broadcasting start/pause.
+   S.remote.lastResult=m.action=="start"and(S.complete or not allReady())and"WAIT FOR ALL WORKERS"or"APPLIED"
+   local ok=command(m.action);result=ok and"APPLIED"or S.remote.lastResult
+  end
+ elseif m.action~="status"then return end
+ local r=remoteState();r.request=m.request;r.result=result
+ rednet.send(id,r,REMOTE)
 end
 local selected,mon=nil,peripheral.find("monitor");if mon then pcall(mon.setTextScale,1)end
 local function draw(t)
@@ -559,7 +607,12 @@ local function controls()
   elseif e=="monitor_touch"and mon then local _,h=mon.getSize();if y==h-1 then if x<=19 then command("start")elseif x<=30 then command("pause")else command("status")end elseif y>=5 and y<=12 then selected=S.ids[y-4]end;refresh()end
  end
 end
-local function receive()while true do local id,m=rednet.receive(C.proto);handle(id,m)end end
+local function receive()
+ while true do local id,m,proto=rednet.receive()
+  if proto==C.proto then handle(id,m)
+  elseif proto==REMOTE then pcall(remoteHandle,id,m)end
+ end
+end
 local function timer()while true do refresh();sleep(2)end end
-if rawget(_G,"LUNA_GROUP_TEST")then return{onMessage=handle,state=function()return S end,command=command}end
+if rawget(_G,"LUNA_GROUP_TEST")then return{onMessage=handle,state=function()return S end,command=command,remoteHandle=remoteHandle}end
 parallel.waitForAny(receive,controls,timer)

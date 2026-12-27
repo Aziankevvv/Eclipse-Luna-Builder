@@ -44,3 +44,18 @@ If an interrupted material pickup needs repair, pause the group and on the lease
 ## Validation
 
 Local Lua tests cover strict legacy serialization, grouped loading, collision-checked formation movement, eight-block travel barriers, disjoint 3×3 construction strips, finite fuel, old per-sector checkpoint import, power loss during pickup/placement and the region-arrival confirmation gate. Live Tekkit SMP testing remains necessary.
+
+## Advanced Ender Pocket Computer remote
+
+Update only the host program, then pause/exit the dashboard and authorize the Pocket Computer's exact ID:
+
+    luna_fleet_host remote 6953
+    luna_fleet_host run
+
+The host displays a private eight-digit pairing code. Do not share that code; the ID and code limit access but Rednet is not encrypted. On the Pocket Computer:
+
+    wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Remote/luna_group_remote.lua luna_remote.lua
+    luna_remote setup 6945 YOUR_PAIR_CODE
+    luna_remote
+
+S starts/resumes; P pauses; R refreshes; 1–8 displays specific workers, 0 returns to the overview. The start/pause buttons are also clickable. The host rejects stale repeated command numbers; unconfirmed requests are displayed rather than silently retried. The display shows the current 3×3 chunk bounds, wave, live progress, GPS and details, including the arrival gate. Host ID/code and current command number are saved on the pocket. The workers and their startup files are unchanged. Revoke access on host with luna_fleet_host remote off. Pairing again generates a fresh code.
