@@ -18,6 +18,10 @@ A floating lunar station blueprint and autonomous building system for **Tekkit S
 
 Use the [Single Chest edition](SingleDock/README.md) with one shared pickup, fuel and return dock. It supplies the Turtle from registered wired resources and Energy Condensers. The [three-chest Network edition](Network/README.md) and original 16-chest edition below remain available.
 
+## Fleet upgrade
+
+Use the [Fleet edition](Fleet/README.md) to migrate a docked SingleDock build to 2–8 construction Turtles with a shared Crystal Chest and preserved progress.
+
 ## Installation
 
 Use a **new dedicated host and Turtle**, not your existing storage/autocrafting computer. Ender modems are recommended for both. Four continuously loaded GPS hosts must already be configured in the same dimension. For GPS instructions, see [CC:Tweaked's GPS guide](https://tweaked.cc/guide/gps_setup.html).
