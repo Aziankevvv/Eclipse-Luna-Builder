@@ -605,3 +605,19 @@ The entire return route between the worksite and the depot must remain
 server-loaded while some workers are still building. The program cannot
 force-load chunks. If one worker unloads, the group safely waits for it;
 do not clear any saved route or manifest.
+
+### Live fleet loading progress
+
+The host and Pocket show LOAD 37% 12/64 READY during loading and
+BUILD NEXT ... while finished workers prefill the next wave. The percentage
+weights workers equally: each contributes its verified fraction of collected
+building material; fuel is excluded. Empty assignments contribute only when
+the worker has confirmed readiness. The fleet cannot show 100% until every
+worker has committed its load/refill barrier and reached its park. When the
+next departure phase begins, 100% CHECK indicates the GPS park audit;
+GO indicates the departure gate has cleared. Pause and chunk-loading
+requirements still apply. The UI does not control movement or alter manifests.
+The Pocket also shows aggregate cargo block counts when all manifests have
+reported, and individual cargo counts in worker details.
+Update host and workers through the normal central update, and replace the
+Pocket remote once to see the new display. Its saved pairing is preserved.

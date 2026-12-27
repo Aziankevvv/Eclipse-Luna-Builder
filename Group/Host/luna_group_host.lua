@@ -2107,17 +2107,42 @@ local function autoTick()
   command("start");autoOnlineSince=nil
  end
 end
+-- Equal-weight fleet readiness plus each worker's verified material fraction.
+-- Actual readiness is always authoritative. 100% cannot appear before
+-- all load barriers have been committed, even if all cargo is aboard.
+local function loadSnapshot()
+ if S.complete then return nil end
+ local phase=step().kind;local target=S.job;local mode="LOAD"
+ if phase=="BUILD"and earlyEnabled()then target=target+1;mode="NEXT"
+ elseif phase=="CLEANUP"then mode="CLEANUP"
+ elseif S.step==2 and (phase=="XLANE"or phase=="UP")then
+  return{pct=100,ready=#S.ids,fleet=#S.ids,mode="DEPART",target=target,check=S.parkAudit~=nil}
+ elseif phase~="LOAD"then return nil end
+ local total,ready,weight,material,required,known=#S.ids,0,0,0,0,0
+ for _,id in ipairs(S.ids)do
+  local committed=mode=="NEXT"and S.earlyPrepared[id]==target or mode~="NEXT"and S.acks[id]
+  local p=S.reports[id]or {};local m=p.loadMeter
+  local valid=type(m)=="table"and m.job==target and m.serial==S.serial and type(m.total)=="number"and type(m.have)=="number"and C.integer(m.total)and C.integer(m.have)and m.total>=0 and m.total<=135248 and m.have>=0 and m.have<=m.total
+  if valid then known=known+1;required=required+m.total;material=material+(committed and m.total or m.have)end
+  if committed then ready=ready+1;weight=weight+1
+  elseif valid and m.total>0 then weight=weight+math.min(.99,m.have/m.total)
+  elseif mode=="LOAD"and S.earlyPrepared[id]==target and not valid then weight=weight+.99 end
+ end
+ local pct=total>0 and math.floor(100*weight/total)or 0
+ pct=ready==total and total>0 and 100 or math.min(99,pct)
+ return{pct=pct,ready=ready,fleet=total,mode=mode,target=target,material=known==total and material or nil,required=known==total and required or nil}
+end
 local function remoteState()
- local total=baseline();local workers={}
+ local total=baseline();local workers={};local loading=loadSnapshot()
  for i,id in ipairs(S.ids)do
   local p=S.reports[id]or{};local online=lastSeen[id]and os.clock()-lastSeen[id]<10
   local done=math.max(S.progress[id]or 0,p.done or 0);total=total+done
-  workers[i]={id=id,done=done,status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY")),detail=p.detail,fuel=p.fuel}
+  workers[i]={id=id,done=done,status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY")),detail=p.detail,fuel=p.fuel,loadMeter=loading and type(p.loadMeter)=="table"and p.loadMeter.job==loading.target and p.loadMeter or nil}
   if p.pos then workers[i].pos={x=p.pos.x,y=p.pos.y,z=p.pos.z}end
  end
  local cx,cz,cx2,cz2,nchunks
  if S.job<=#G.jobs then cx,cz,cx2,cz2,nchunks=G.bounds(S.origin,S.job,S.balanceFrom)end
- return{kind="remote_reply",status="OK",lastNonce=S.remote.lastNonce,active=S.active,complete=S.complete,waitingRegion=S.waitingRegion or false,autoAlignPending=S.autoAlignPending or false,depotRequested=S.depotRequested or false,phase=S.complete and"COMPLETE"or step().kind,job=math.min(S.job,#G.jobs)-(S.fullFrom and S.job>G.legacyJobs and G.legacyJobs-S.fullFrom+1 or 0),jobs=#G.jobs-(S.fullFrom and G.legacyJobs-S.fullFrom+1 or 0),fleetSize=#S.ids,total=total,target=135248,cx=cx,cz=cz,cx2=cx2,cz2=cz2,nchunks=nchunks,workers=workers,dockID=activeDockID()}
+ return{kind="remote_reply",status="OK",lastNonce=S.remote.lastNonce,active=S.active,complete=S.complete,waitingRegion=S.waitingRegion or false,autoAlignPending=S.autoAlignPending or false,depotRequested=S.depotRequested or false,phase=S.complete and"COMPLETE"or step().kind,job=math.min(S.job,#G.jobs)-(S.fullFrom and S.job>G.legacyJobs and G.legacyJobs-S.fullFrom+1 or 0),jobs=#G.jobs-(S.fullFrom and G.legacyJobs-S.fullFrom+1 or 0),fleetSize=#S.ids,total=total,target=135248,cx=cx,cz=cz,cx2=cx2,cz2=cz2,nchunks=nchunks,workers=workers,dockID=activeDockID(),loading=loading}
 end
 local function remoteHandle(id,m)
  if not S.remote or id~=S.remote.id or type(m)~="table"or m.key~=S.remote.key then return end
@@ -2155,6 +2180,11 @@ local function draw(t)
  row(1,(" ECLIPSE LUNA | %d WORKERS | PAGE %d/%d"):format(#S.ids,page,math.ceil(#S.ids/8)),colors.white,colors.blue)
  row(2,("%d / 135248 blocks (%.2f%%)"):format(total,100*total/135248),colors.lime)
  local phase=S.complete and"COMPLETE"or step().kind
+ local loading=loadSnapshot()
+ if loading then
+  local prefix=loading.mode=="NEXT"and"NEXT LOAD"or loading.mode=="DEPART"and"LOAD"or phase
+  phase=("%s %d%% %d/%d %s"):format(prefix,loading.pct,loading.ready,loading.fleet,loading.check and"CHECK"or"READY")
+ end
  local cx,cz,cx2,cz2,nchunks
  if S.job<=#G.jobs then cx,cz,cx2,cz2,nchunks=G.bounds(S.origin,S.job,S.balanceFrom)end
  row(3,(" Wave %d/%d | %s %s"):format(math.min(S.job,#G.jobs)-(S.fullFrom and S.job>G.legacyJobs and G.legacyJobs-S.fullFrom+1 or 0),#G.jobs-(S.fullFrom and G.legacyJobs-S.fullFrom+1 or 0),phase,S.waitingRegion and(S.autoAlignPending and("AUTO ALIGN "..tostring(nchunks or 9).." CHUNKS")or("LOAD "..tostring(nchunks or 9).." CHUNKS / S"))or(S.depotRequested and"RETURN QUEUED"or(S.active and""or"PAUSED"))),colors.yellow)
@@ -2165,7 +2195,7 @@ local function draw(t)
   row(n+4,("%d [%d] %-13s %d"):format(n,id,status,p.done or 0),online and(status=="BLOCKED"and colors.red or colors.cyan)or colors.orange)
  end end
  local id=selected or activeDockID();local p=id and S.reports[id]
- if p then local y=13;row(y," GPS "..id..": "..C.pos(p.pos),colors.lightGray);y=y+1;local txt=tostring(p.detail or p.status);while#txt>0 and y<=h-2 do row(y,txt:sub(1,w),colors.orange);txt=txt:sub(w+1);y=y+1 end end
+ if p then local y=13;row(y," GPS "..id..": "..C.pos(p.pos),colors.lightGray);y=y+1;local txt=tostring(p.detail or p.status);if loading and type(p.loadMeter)=="table"and p.loadMeter.job==loading.target then txt=("Cargo %d/%d | "):format(p.loadMeter.have or 0,p.loadMeter.total or 0)..txt end;while#txt>0 and y<=h-2 do row(y,txt:sub(1,w),colors.orange);txt=txt:sub(w+1);y=y+1 end end
  if S.docks and h>=17 then
   local a={};for i=1,#S.docks do local l=leaseFor(i);a[i]=i..":"..(l and l.id or "-")end
   if #a==16 then local start=((page-1)%4)*4+1;row(h-2," Docks "..table.concat(a," ",start,start+3),colors.lime)
@@ -2191,5 +2221,5 @@ local function receive()
  end
 end
 local function timer()while true do autoTick();refresh();sleep(1)end end
-if rawget(_G,"LUNA_GROUP_TEST")then return{onMessage=handle,state=function()return S end,command=command,remoteHandle=remoteHandle,autoTick=autoTick}end
+if rawget(_G,"LUNA_GROUP_TEST")then return{onMessage=handle,state=function()return S end,command=command,remoteHandle=remoteHandle,autoTick=autoTick,loadSnapshot=loadSnapshot}end
 parallel.waitForAny(receive,controls,timer)

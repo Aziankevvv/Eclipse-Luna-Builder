@@ -1021,9 +1021,28 @@ local controlRev=-1
 local P,heading,lastReport=nil,nil,-100
 local jobs,oldVector=nil,nil
 local fullTop={}
+-- UI telemetry only: does not grant movement or change a manifest.
+local function meterStart(job)
+ local q=jobs and jobs[job];local total=q and q.n or 0
+ local prev=S.loadMeter
+ if not prev or prev.job~=job or prev.serial~=S.serial then
+  S.loadMeter={job=job,serial=S.serial,total=total,have=S.preloadedJob==job and total or 0}
+ end
+end
+local function meterHave(have)
+ local m=S.loadMeter;if not m then return end
+ local n=0
+ for k,v in pairs(S.load and S.load.need or {})do
+  if k~=17 then n=n+math.min(v,have[k]or 0)end
+ end
+ m.have=math.min(m.total,n)
+end
+local function meterComplete(job)
+ meterStart(job);S.loadMeter.have=S.loadMeter.total
+end
 local function send(force)
  if force or os.clock()-lastReport>=1 then
-  rednet.send(S.host,{kind="status",index=S.index,done=S.done,seq=S.seq,serial=S.serial,status=S.status,pos=P or S.pos,detail=S.detail,fuel=turtle.getFuelLevel()},C.proto);lastReport=os.clock()
+  rednet.send(S.host,{kind="status",index=S.index,done=S.done,seq=S.seq,serial=S.serial,status=S.status,pos=P or S.pos,detail=S.detail,fuel=turtle.getFuelLevel(),loadMeter=S.loadMeter},C.proto);lastReport=os.clock()
  end
 end
 local function save(status,detail,double)
@@ -1255,7 +1274,7 @@ end
 local function collect()
  local m=request("supply",{serial=S.serial,need=S.load.need})
  assert(m.status=="READY","Wrong supply response")
- local need=S.load.need;local have=counts();manifest(need,have,m.counts or{})
+ local need=S.load.need;local have=counts();manifest(need,have,m.counts or{});meterHave(have);send(false)
  while true do
   guard();local k
   for i=1,17 do if need[i]and(have[i]or 0)<need[i]then k=i;break end end
@@ -1270,9 +1289,9 @@ local function collect()
   assert(n>0,"No room in selected pickup slot");turtle.select(slot);assert(turtle.suckDown(n),"Dock empty before pickup complete")
   local new=counts();local gain=(new[k]or 0)-(have[k]or 0);assert(gain>0 and gain<=n,"Unexpected pickup amount")
   for i,v in pairs(new)do assert(need[i]and v<=need[i]and(i==k or v==(have[i]or 0)),"Wrong/excess item")end
-  have=new
+  have=new;meterHave(have);send(false)
  end
- manifest(need,have,{})
+ manifest(need,have,{});meterHave(have);send(true)
 end
 local function routeMode(job,x,y,z,tx,ty,tz)
  if job<=G.legacyJobs then return G.routeMode(O,job,S.balanceFrom,x,z,tx,tz)end
@@ -1321,6 +1340,7 @@ local function handoffReturn()
 end
 local function loadPhase(cleanup,loadJob)
  loadJob=loadJob or S.job
+ meterStart(loadJob)
  if S.loadCompletedSerial==S.serial then return end
  if S.load then assert(not S.load.job or S.load.job==loadJob,"Saved dock manifest belongs to another wave")end
  if not S.load then S.load={phase="IN",job=loadJob};save("WAITING DOCK","Waiting to load group wave",true)end
@@ -1486,7 +1506,7 @@ local function earlyReturn(job)
   checkGPS();assert(eq(P,park),"Refill must end at park")
   manifest(cleanup and{}or q.need,counts(),{})
   assert(request("early_ready",{serial=S.serial,pos=P,nextJob=nextJob}).status=="OK")
-  S.preloadedJob=nextJob;e.phase="READY";save("LOADED","Next wave loaded; waiting for group",true)
+  S.preloadedJob=nextJob;e.phase="READY";meterComplete(nextJob);save("LOADED","Next wave loaded; waiting for group",true)
  end
  assert(e.phase=="READY","Unknown independent return checkpoint")
 end
@@ -1495,10 +1515,10 @@ local function usePreloaded(job,cleanup)
  -- Recheck actual contents after any pause, restart or manual changes.
  -- If they no longer match, the normal dock pipeline safely refills.
  local q=jobs[job];local ok=pcall(manifest,cleanup and{}or q.need,counts(),{})
- if not ok then S.preloadedJob=nil;save("READY","Cargo changed; loading normally",true);return false end
+ if not ok then S.preloadedJob=nil;meterStart(job);S.loadMeter.have=0;save("READY","Cargo changed; loading normally",true);return false end
  assert(eq(P,park));checkGPS()
  assert(request("skipload",{serial=S.serial,pos=P,preloaded=true}).status=="OK")
- S.loadCompletedSerial=S.serial;save("LOADED","Next wave cargo verified",true);return true
+ S.loadCompletedSerial=S.serial;meterComplete(job);save("LOADED","Next wave cargo verified",true);return true
 end
 local function doPhase(p)
  local kind=p.phase;local job=p.job
@@ -1513,8 +1533,8 @@ local function doPhase(p)
   if usePreloaded(job,false)then return end
   if job>G.legacyJobs and jobs[job].n==0 and not S.load and not next(counts())and eq(P,park)then
    checkGPS();assert(request("skipload",{serial=S.serial,pos=P}).status=="OK");S.loadCompletedSerial=S.serial;save("LOADED","No assigned blocks; staying at park",true)
-  else loadPhase(false)end
- elseif kind=="CLEANUP"then if not usePreloaded(job,true)then loadPhase(true)end
+  else loadPhase(false)end;meterComplete(job)
+ elseif kind=="CLEANUP"then if not usePreloaded(job,true)then loadPhase(true)end;meterComplete(job)
  elseif kind=="RELOCATE"then
   local y=C.integer(p.parkY);assert(y and y>=D.y+2 and y<=O.y+64,"Invalid park height")
   assert(P.x==park.x and P.z==park.z,"Relocate only above assigned park")
@@ -1779,6 +1799,8 @@ local function loop()
       if S.job~=poll.job then S.job=poll.job;S.cursor=0;S.earlyReturn=nil end
       S.serial=poll.serial;S.stageDone=false;save("READY",poll.phase,true)
      end
+     if poll.phase=="LOAD"or poll.phase=="CLEANUP"then meterStart(poll.job)
+     elseif poll.earlyBuild and poll.phase=="BUILD"then meterStart(poll.job+1)end
      if not S.stageDone then
       if not heading then calibrate()end
       S.status=poll.phase;local q=jobs[poll.job];S.detail="Wave "..poll.job..(q and(" | "..q.n.." blocks")or"");send(true)

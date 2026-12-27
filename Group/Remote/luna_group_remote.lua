@@ -100,7 +100,13 @@ local function draw()
   row(3,("%d/%d %.2f%%"):format(data.total,data.target,100*data.total/data.target),colors.lime)
   local phase=data.waitingRegion and(data.autoAlignPending and("AUTO ALIGN "..tostring(data.nchunks or 9).." CHUNKS")or("LOAD "..tostring(data.nchunks or 9).." CHUNKS / S"))or(data.depotRequested and"RETURN QUEUED"or(data.active and data.phase or"PAUSED "..data.phase))
   row(4,("Wave %d/%d | %d/%d"):format(data.job,data.jobs,page,math.ceil(#(data.workers or{})/8)),colors.cyan)
-  row(5,phase,colors.yellow)
+  local loading=data.loading
+  if type(loading)=="table"and not data.waitingRegion then
+   local prefix=loading.mode=="NEXT"and"BUILD NEXT"or loading.mode=="CLEANUP"and"CLEAN"or"LOAD"
+   phase=("%s %d%% %d/%d"):format(prefix,loading.pct or 0,loading.ready or 0,loading.fleet or 0)
+   if not data.active then phase="P "..phase elseif loading.mode=="DEPART"then phase=phase..(loading.check and" CHECK"or" GO")else phase=phase.." READY"end
+  end
+  row(5,phase,loading and loading.pct==100 and colors.lime or colors.yellow)
   if data.cx then row(6,("Chunks X%d-%d Z%d-%d"):format(data.cx,data.cx2 or data.cx+2,data.cz,data.cz2 or data.cz+2),colors.lightGray)end
   for n=1,8 do local i=(page-1)*8+n;local p=data.workers and data.workers[i];if p then
    local display=("%d %d %-10s %d"):format(n,p.id,p.status,p.done)
@@ -111,8 +117,13 @@ local function draw()
    row(15,("ID %d | Fuel %s"):format(p.id,tostring(p.fuel or"-")),colors.yellow)
    row(16,"GPS "..C.pos(p.pos),colors.lightGray)
    local txt=tostring(p.detail or p.status);local y=17
+   if p.loadMeter then txt=("Cargo %d/%d | "):format(p.loadMeter.have or 0,p.loadMeter.total or 0)..txt end
    while#txt>0 and y<=h-2 do row(y,txt:sub(1,w),colors.orange);txt=txt:sub(w+1);y=y+1 end
-  else row(15,"Dock: "..tostring(data.dockID or"FREE"),colors.white);row(16,"1-8 details | 9 page",colors.lightGray)end
+  else
+   row(15,"Dock: "..tostring(data.dockID or"FREE"),colors.white)
+   if loading and loading.material and loading.required then row(16,("Cargo %d/%d blocks"):format(loading.material,loading.required),colors.lightGray)
+   else row(16,"1-8 details | 9 page",colors.lightGray)end
+  end
  end
  local q=math.floor(w/3)
  local function button(label,n)return(label..string.rep(" ",n)):sub(1,n)end
