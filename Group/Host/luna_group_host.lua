@@ -831,7 +831,6 @@ if cmd=="expand"then
   assert(math.floor(parks[i].x/16)==math.floor(a.x/16)and math.floor(parks[i].z/16)==math.floor(a.z/16),"New parks must remain in loaded depot chunk")
  end
  S.expandFrom=S.job;S.autoAlign=true
- if total==25 then S.rowsFrom=S.job end
  for i=1,added do S.ids[#S.ids+1]=ids[i];S.parks[#S.parks+1]=parks[i]end
  S.controlRev=(S.controlRev or 0)+1
  C.save(base,S);C.save(base,S)
@@ -950,9 +949,18 @@ local function persist()C.save(base,S);C.save(base,S)end
 if S.balanceFrom==nil then S.balanceFrom=S.job+1;persist()end
 if S.controlRev==nil then S.controlRev=0;persist()end
 if S.autoAlign==nil then S.autoAlign=true;persist()end
--- Do not change the meaning of an already committed phase serial.
--- Existing expanded groups start the new path at their next full wave.
-if #S.ids==25 and not S.rowsFrom then S.rowsFrom=S.job+1;persist()end
+-- Return to fixed individual flight lanes. Preserve the previous row
+-- schedule for any already-started flight/build wave and switch only
+-- at LOAD, whose first phase and cargo manifests are identical.
+-- Retain rowsFrom for compatibility with workers' saved checkpoints.
+if not S.directFrom then
+ S.directFrom=(S.rowsFrom and S.job>=S.rowsFrom and (S.step~=1 or S.relocating))and S.job+1 or S.job
+ persist()
+end
+local function activeRowsFrom()
+ if S.job>=S.directFrom then return nil end
+ return S.rowsFrom
+end
 local function bumpControl()S.controlRev=S.controlRev+1 end
 local function reply(id,m)
  m.controlRev=S.controlRev;m.running=S.active and not S.complete or false
@@ -972,7 +980,7 @@ local stepsCache,stepsJob
 local function step()
  if S.relocating then return {kind="RELOCATE",parkY=S.relocating.y}end
  if S.job>#G.jobs then return {kind="CLEANUP"}end
- if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,S.rowsFrom);stepsJob=S.job end
+ if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom());stepsJob=S.job end
  return stepsCache[S.step]
 end
 local function advance()
@@ -1047,8 +1055,11 @@ end
 local function samePos(a,b)return a and b and a.x==b.x and a.y==b.y and a.z==b.z end
 local maxima={17160,16976,16926,16297,17479,16502,16844,16538}
 local function launchReady(idx,p)
+ -- Unique heights and eight-block barriers make artificial departure
+ -- spacing unnecessary in direct-flight waves.
+ if S.job>=S.directFrom then return true end
  if #S.ids<16 or not S.expandFrom or S.job<S.expandFrom then return true end
- if S.rowsFrom and S.job>=S.rowsFrom and #S.ids==25 then
+ if activeRowsFrom() and S.job>=activeRowsFrom() and #S.ids==25 then
   -- Ascend in groups of four. Cruise rows have independent altitude
   -- bands, so no following row can collide with its leader.
   if p.kind~="UP"then return true end
@@ -1188,7 +1199,7 @@ local function onMessage(id,m)
   local p=step()
   if S.docks and m.dockCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for four docks"});return end
   if not launchReady(idx,p)then reply(id,{kind="poll_reply",status="WAIT",detail="Waiting for front bank: 4-block spacing"});return end
-  if S.rowsFrom and S.job>=S.rowsFrom and m.rowCap~=1 then
+  if activeRowsFrom() and S.job>=activeRowsFrom() and m.rowCap~=1 then
    reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for four-wide flight"});return
   end
   if S.expandFrom and m.fleetCap~=25 then

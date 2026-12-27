@@ -180,21 +180,16 @@ the fleet does not deliberately fly farther just to fill that limit.
 
 ### Formation and automatic alignment
 
-The 25-worker convoy flies in seven rows: six rows of four Turtles and
-one final Turtle. Rows are spaced four blocks apart along the direction of
-travel, with one empty block between members of a row. Each row has its own
-cruise altitude (Y225–231 with the example origin). The workers regroup using
-their original individual flight lanes before each axis change and before
-construction. All movement remains synchronized at waypoints. Existing
-parking locations and work rectangles are unchanged.
+The current direct-flight mode uses the original individual safe heights and
+does not reform rows at turns. Existing four-wide waves that are already in
+progress retain their previous phase schedule, with the direct route taking
+over at the next LOAD. See the direct-flight update instructions below.
 
-When upgrading an already expanded fleet, the current wave retains its
-original phase schedule. The four-wide formation takes effect from the
-next wave, without resetting any checkpoint. An uncertain GPS fix is retried
-after one second; the worker does not move on an unreliable fix. A single GPS
-request can still wait up to five seconds for replies. Other transient
-movement/supply errors keep their two-second retry delay. If the
-error persists, check the GPS network geometry and loaded chunks.
+An uncertain GPS fix is retried after one second; the worker does not move on
+an unreliable fix. A single GPS request can still wait up to five seconds
+for replies. Other transient movement/supply errors keep their two-second
+retry delay. If the error persists, check the GPS network geometry and loaded
+chunks.
 
 Automatic ALIGN is enabled by default for the expanded fleet. At the arrival
 barrier, the host waits until all workers have reported recently for two
@@ -309,3 +304,23 @@ without resetting construction progress. If a paused worker needs the existing
 recover command, it must be directly above its own assigned chest. Do not empty
 any chest or delete the checkpoints. Park height changes are disabled in
 four-dock mode to preserve the verified access geometry.
+
+
+## Direct flight route (current default)
+
+The four-wide cruise arrangement has been retired because reforming at every
+turn adds unnecessary travel time. Workers retain their individual safe flight
+heights (Y227–251 for the 25-worker installation at origin Y160) and change
+horizontal travel direction without forming new rows. Artificial four-block
+departure spacing is also removed. Eight-block synchronized travel barriers,
+disjoint build areas, four loading docks, parking and all saved progress stay
+in place.
+
+This is a **host-only update**. Pause with P, exit with Ctrl+T, replace the host
+file under its existing name, then run the host and resume with S. Existing
+workers and pocket remote do not need updating if they already run the
+four-dock release. If a four-wide flight/build wave has started, it finishes
+using its saved schedule; the next LOAD switches automatically to direct
+flight. If the upgrade occurs during LOAD, the current wave may switch
+immediately because its loading manifests are unchanged. Never delete
+checkpoints or downgrade an already-started wave's schedule.
