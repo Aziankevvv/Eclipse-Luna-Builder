@@ -552,3 +552,26 @@ waves and dock trips finish under the old schedule; the new schedule
 activates automatically at the next safe LOAD. The Pocket remote, park
 assignments, saved inventory manifests and construction progress stay
 unchanged.
+
+### Full-load 5×5 construction windows
+
+For an existing 64-worker build, the host finishes the currently committed
+legacy wave and automatically switches the remaining work into actual
+5×5-chunk (80×80-block) windows. Each window is partitioned into up to 64
+disjoint work rectangles, including the remaining blocks from the old
+neighboring regions. The planner fits each exact material manifest into
+15 stack slots and reserves the final slot for fuel. Exceptionally dense
+windows may use multiple trips on disjoint columns. A sparse window or
+partly built station may still leave free slots: only required blocks are
+collected. Workers without assigned blocks and without residual cargo
+stay at their verified parks, rather than flying to the dock empty.
+The existing 16-dock FastPipeline, split inbound/outbound lanes, parallel
+alignment and ten-block cruise tolerance are retained.
+
+The migration cutoff and per-worker plan are saved. Old job ownership and
+placed-block progress remain unchanged; only unfinished future work is
+regrouped. Do not delete the state files. The host and Pocket still show
+the inclusive chunk bounds; ensure all 25 chunks in the current window
+and the flight route are loaded. The Pocket software need not change.
+Update the host, then use its normal `updateworkers` command for all
+64 workers, and resume. No new setup is required.

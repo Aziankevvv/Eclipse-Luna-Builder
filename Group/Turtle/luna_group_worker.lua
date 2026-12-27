@@ -795,6 +795,39 @@ function G.ownerFor(origin,job,parent,x,z,balanceFrom,expandFrom,fleetSize,expan
  end
  error("Unassigned coordinate in 64-worker plan")
 end
+
+G.legacyJobs=#G.jobs
+local oldRegion,oldBounds=G.region,G.bounds
+function G.region(origin,job)
+ local j=G.jobs[job]
+ if j and j.full then return{x=origin.x-origin.x%16+j.cx*16,z=origin.z-origin.z%16+j.cz*16}end
+ return oldRegion(origin,job)
+end
+function G.bounds(origin,job,balanceFrom)
+ local j=G.jobs[job]
+ if j and j.full then local r=G.region(origin,job);local x,z=r.x/16,r.z/16;return x,z,x+4,z+4,25 end
+ return oldBounds(origin,job,balanceFrom)
+end
+function G.appendFull(cx,cz,rects)
+ assert(cx>=0 and cx<=10 and cz>=0 and cz<=10)
+ local j=#G.jobs+1;G.jobs[j]={full=true,cx=cx,cz=cz,wave=1,counts={}}
+ G.rect64[j]=rects
+end
+
+function G.activateFull(plan,index)
+ assert(#G.jobs==G.legacyJobs,"Full plan already installed")
+ for _,q in ipairs(plan)do
+  local a={};a[index]=q.rect or false;G.appendFull(q.cx,q.cz,a)
+ end
+end
+function G.fullJobFor(origin,index,x,z)
+ for j=G.legacyJobs+1,#G.jobs do
+  local a=G.rect64[j][index]
+  if a then local r=G.region(origin,j)
+   if x>=r.x+a[2]and x<=r.x+a[3]and z>=r.z+a[4]and z<=r.z+a[5]then return j end
+  end
+ end
+end
 return G
 end)()
 local B=(function()
@@ -970,6 +1003,7 @@ end
 assert(cmd=="auto"or cmd=="recover","Unknown command")
 assert(S and S.id==B.id,"Configure group first")
 local O,D,park=S.origin,S.load and S.load.dock or S.dock,S.park
+if S.fullPlan then G.activateFull(S.fullPlan,S.index)end
 local flight=S.parallelLane and S.parallelLane.job==S.job and S.parallelLane.y or S.expand64From and G.align64(O,S.index)or O.y+66+S.index;local dockFlight,returnFlight
 local function useDock(d)
  D=d or S.dock
@@ -986,6 +1020,7 @@ local replies,pauseRequested,startSignal,updateRequested={},false,false,nil
 local controlRev=-1
 local P,heading,lastReport=nil,nil,-100
 local jobs,oldVector=nil,nil
+local fullTop={}
 local function send(force)
  if force or os.clock()-lastReport>=1 then
   rednet.send(S.host,{kind="status",index=S.index,done=S.done,seq=S.seq,serial=S.serial,status=S.status,pos=P or S.pos,detail=S.detail,fuel=turtle.getFuelLevel()},C.proto);lastReport=os.clock()
@@ -1113,8 +1148,19 @@ end
 local function partition(vec,balanceFrom,expandFrom,fleetSize)
  assert(type(vec)=="table"and #vec==8 and (S.index<=8 and vec[S.index]==S.oldDone or S.index>8 and S.oldDone==0),"Original saved progress vector mismatch")
   local ranges={};for i=1,8 do local a,b=F.range(8,i);ranges[i]={a=a,b=b}end
- local lookup={};for i,j in ipairs(G.jobs)do lookup[j.rx..":"..j.rz..":"..j.wave]=i end
+ local lookup={};for i=1,G.legacyJobs do local j=G.jobs[i];lookup[j.rx..":"..j.rz..":"..j.wave]=i end
  local plans={}
+ fullTop={}
+ local assignments={}
+ if S.fullFrom then
+  for new=G.legacyJobs+1,#G.jobs do
+   local a,b,c,d=G.areaFor(O,new,S.index,balanceFrom,expandFrom,fleetSize,S.expand64From)
+   if a then for x=a,b do for z=c,d do
+    local key=(x-O.x)*256+z-O.z;assert(not assignments[key],"Overlapping new rectangles");assignments[key]=new
+   end end end
+  end
+ end
+ local function prior(x,z,y) local key=x*256+z;if assignments[key]then fullTop[key]=math.max(fullTop[key]or -1,y)end end
  for i=1,#G.jobs do plans[i]={runs={},need={},n=0,parentCounts={}}end
  local oldCounter={0,0,0,0,0,0,0,0};local reg={};local global,hash=0,0
  local bx=O.x-O.x%16;local bz=O.z-O.z%16
@@ -1125,6 +1171,7 @@ local function partition(vec,balanceFrom,expandFrom,fleetSize)
   local row=y%2==0 and z or B.l-1-z;local d=row%2==0 and 1 or -1
   for off=0,n-1 do
    global=global+1
+   if S.fullFrom and global<=G.prefix then prior(x+d*off,z,y)end
    if global>G.prefix then
     local xx=x+d*off;local old
     for i,r in ipairs(ranges)do if xx>=r.a and xx<=r.b then old=i;break end end
@@ -1143,13 +1190,21 @@ local function partition(vec,balanceFrom,expandFrom,fleetSize)
      local targetJob,owner=G.route(id,px,pz,balanceFrom)
      local plan=plans[targetJob]
      plan.parentCounts[owner]=(plan.parentCounts[owner]or 0)+1
-     local selected=G.ownerFor(O,targetJob,owner,wx,wz,balanceFrom,expandFrom,fleetSize,S.expand64From)
-     if selected==S.index then
-     plan.base=(plan.base or 0)+1
-     if oldCounter[old]>vec[old]then
-      plan.runs[#plan.runs+1]=("%02x%02x%02x%02x"):format(y,z,xx,k)
-      plan.need[k]=(plan.need[k]or 0)+1;plan.n=plan.n+1
-     end
+     local selected=not S.fullFrom and G.ownerFor(O,targetJob,owner,wx,wz,balanceFrom,expandFrom,fleetSize,S.expand64From)
+     local unbuilt=oldCounter[old]>vec[old]
+     if S.fullFrom and (targetJob<S.fullFrom or not unbuilt)then prior(xx,z,y)end
+     if S.fullFrom and targetJob>=S.fullFrom then
+      local new=assignments[xx*256+z]
+      if new and unbuilt then
+       local q=plans[new];q.runs[#q.runs+1]=("%02x%02x%02x%02x"):format(y,z,xx,k)
+       q.need[k]=(q.need[k]or 0)+1;q.n=q.n+1
+      end
+     elseif selected==S.index then
+      plan.base=(plan.base or 0)+1
+      if unbuilt then
+       plan.runs[#plan.runs+1]=("%02x%02x%02x%02x"):format(y,z,xx,k)
+       plan.need[k]=(plan.need[k]or 0)+1;plan.n=plan.n+1
+      end
      end
     end
    end
@@ -1159,7 +1214,14 @@ local function partition(vec,balanceFrom,expandFrom,fleetSize)
  assert(global==B.total and hash==B.checksum,"Blueprint checksum incorrect")
  for i,n in ipairs(vec)do assert(n<=oldCounter[i],"Old cursor exceeds sector")end
  for i,q in ipairs(plans)do
-  for parent=1,8 do assert((q.parentCounts[parent]or 0)==G.count(i,parent,balanceFrom),"Wave count mismatch")end;q.parentCounts=nil
+  if i<=G.legacyJobs then
+   for parent=1,8 do assert((q.parentCounts[parent]or 0)==G.count(i,parent,balanceFrom),"Wave count mismatch")end
+  else
+   for _,s in ipairs(q.runs)do
+    local y,z,x=tonumber(s:sub(1,2),16),tonumber(s:sub(3,4),16),tonumber(s:sub(5,6),16)
+    assert((fullTop[x*256+z]or -1)<y,"Earlier construction above unfinished block")
+   end
+  end;q.parentCounts=nil
   local slots=0;for _,v in pairs(q.need)do slots=slots+math.ceil(v/64)end
   assert(slots<=15,"Worker material capacity exceeded")
   q.runs=table.concat(q.runs)
@@ -1212,6 +1274,18 @@ local function collect()
  end
  manifest(need,have,{})
 end
+local function routeMode(job,x,y,z,tx,ty,tz)
+ if job<=G.legacyJobs then return G.routeMode(O,job,S.balanceFrom,x,z,tx,tz)end
+ local level=math.max(y,ty)-O.y
+ local function clear(x0,z0,x1,z1)
+  for a=math.min(x0,x1),math.max(x0,x1)do for b=math.min(z0,z1),math.max(z0,z1)do
+   if (fullTop[(a-O.x)*256+b-O.z]or -1)>=level then return false end
+  end end;return true
+ end
+ if clear(x,z,tx,z)and clear(tx,z,tx,tz)then return 1 end
+ if clear(x,z,x,tz)and clear(x,tz,tx,tz)then return 2 end
+ return 3
+end
 local function cost(job)
  -- Dock to park and synchronized flight there/back, exact internal path and margin.
  local n=(D.slot and 64 or 0)+2*(math.abs(dockFlight-D.y)+math.abs(dockFlight-park.y)+math.abs(D.x-park.x)+math.abs(D.z-park.z))+400
@@ -1223,7 +1297,7 @@ local function cost(job)
  if S.rowsFrom and job>=S.rowsFrom then n=n+800 end
  local last
  for i=1,q.n do local x,y,z=block(q,i);if last then
-  local mode=G.routeMode(O,job,S.balanceFrom,last.x,last.z,x,z)
+  local mode=routeMode(job,last.x,last.y,last.z,x,y,z)
   local dy=mode==3 and(math.abs(flight-last.y)+math.abs(flight-y))or math.abs(y-last.y)
   n=n+math.abs(x-last.x)+dy+math.abs(z-last.z)
  end;last={x=x,y=y,z=z}end
@@ -1367,7 +1441,10 @@ local function doPhase(p)
   if not eq(P,park)and deferParkCorrection(p)then return end
   assert(eq(P,park),"Idle worker must remain at depot");checkGPS();return
  end
- if kind=="LOAD"then loadPhase(false)
+ if kind=="LOAD"then
+  if job>G.legacyJobs and jobs[job].n==0 and not S.load and not next(counts())and eq(P,park)then
+   checkGPS();assert(request("skipload",{serial=S.serial,pos=P}).status=="OK");S.loadCompletedSerial=S.serial;save("LOADED","No assigned blocks; staying at park",true)
+  else loadPhase(false)end
  elseif kind=="CLEANUP"then loadPhase(true)
  elseif kind=="RELOCATE"then
   local y=C.integer(p.parkY);assert(y and y>=D.y+2 and y<=O.y+64,"Invalid park height")
@@ -1438,7 +1515,7 @@ local function doPhase(p)
   while S.cursor<q.n do
    guard();local x,y,z,k=block(q,S.cursor+1);assert(x>=lo and x<=hi and z>=zlo and z<=zhi,"Coordinate outside assigned chunk rectangle")
    assert(P.x>=lo and P.x<=hi and P.z>=zlo and P.z<=zhi,"Worker outside assigned rectangle")
-   local mode=G.routeMode(O,job,S.balanceFrom,P.x,P.z,x,z)
+   local mode=routeMode(job,P.x,P.y,P.z,x,y,z)
    if mode==3 then
     -- All other workers are in disjoint rectangles or their own flight lane.
     -- Fly over completed borrowed columns without digging.
@@ -1551,7 +1628,7 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1,parkFixCap=1,paceCap=1,handoffCap=1},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1,parkFixCap=1,paceCap=1,handoffCap=1,fullCap=1},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="PARK_CHECK"and not pauseRequested then
@@ -1590,6 +1667,20 @@ local function loop()
       S.expand64From=big;S.fleetSize=64;flight=G.align64(O,S.index);jobs=nil;save("READY","Expanded 64-worker allocation saved",true)
      end
      if S.expandFrom then assert((S.fleetSize==16 or S.fleetSize==25 or S.fleetSize==64)and S.fleetSize==poll.fleetSize,"Fleet size mismatch")end
+     if poll.fullFrom then
+      assert(poll.job>G.legacyJobs and type(poll.fullPlan)=="table","Invalid 5x5 plan")
+      if not S.fullFrom then
+       assert(S.job<poll.fullFrom and S.stageDone and poll.phase=="LOAD","Cannot change active construction")
+       S.fullFrom=poll.fullFrom;S.fullPlan=poll.fullPlan
+       G.activateFull(S.fullPlan,S.index);jobs=nil;save("READY","5x5 allocation saved",true)
+      else
+       assert(S.fullFrom==poll.fullFrom and #S.fullPlan==#poll.fullPlan,"5x5 allocation changed")
+       for i,q in ipairs(S.fullPlan)do
+        local p=poll.fullPlan[i];assert(p and p.cx==q.cx and p.cz==q.cz and not not p.rect==not not q.rect,"5x5 area changed")
+        if q.rect then for n=1,5 do assert(p.rect[n]==q.rect[n],"5x5 rectangle changed")end end
+       end
+      end
+     end
      local parallelFrom=poll.parallel64From
      assert(not S.parallel64From or S.parallel64From==parallelFrom,"Parallel route schedule changed; do not roll back host")
      if parallelFrom and not S.parallel64From then
