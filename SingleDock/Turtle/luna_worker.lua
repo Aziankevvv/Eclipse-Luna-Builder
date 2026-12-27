@@ -212,7 +212,7 @@ end
 local S=C.load(base)
 local function help()
  print("luna_worker setup X Y Z HOST_ID")
- print("luna_worker run | auto | status | stock")
+ print("luna_worker run | auto | status | stock | dock")
  print("Host sends Start / Pause. Never move a running Turtle.")
 end
 if cmd=="help" then help();return end
@@ -246,7 +246,7 @@ if cmd=="setup" then
  C.save(base,S); print("Setup saved. Start from host or run luna_worker run.")
  return
 end
-assert(cmd=="run" or cmd=="auto","Unknown command")
+assert(cmd=="run" or cmd=="auto" or cmd=="dock","Unknown command")
 assert(S and S.id==B.id,"Configure first, or restore matching blueprint")
 verifyBlueprint()
 assert(S.r>=1 and S.r<=R+1 and S.done>=0 and S.done<=B.total,"Invalid checkpoint cursor")
@@ -512,6 +512,19 @@ local function build()
  travel(dockX,dockY,fuelZ);checkGPS();assertStockChest()
  returnItems()
  S.active=false;save("COMPLETE","Every blueprint block verified; returned to dock")
+end
+if cmd=="dock" then
+ assert(not S.active,"Pause construction on the host first")
+ assert(not S.supply,"Finish the current material pickup before docking")
+ calibrate()
+ local reach=math.abs(P.x-dockX)+math.abs(P.y-dockY)+math.abs(P.z-fuelZ)
+ assert(fuel()>=reach,"Not enough fuel to return")
+ save("RETURNING","Returning to dock; construction cursor preserved")
+ travel(dockX,dockY,fuelZ);checkGPS();assertStockChest()
+ returnItems()
+ save("DOCKED","Unused materials returned; saved cursor unchanged")
+ print("Docked at "..C.pos(P).."; saved progress "..S.done.."/"..B.total)
+ return
 end
 if cmd=="run" and S.status~="COMPLETE" then S.active=true;pauseRequested=false;save("READY","Manual resume requested")end
 local function operate()
