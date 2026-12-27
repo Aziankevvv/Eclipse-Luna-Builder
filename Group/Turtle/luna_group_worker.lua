@@ -1245,6 +1245,15 @@ local function listen()
    end
    if m.kind=="command"then
     if m.action=="update"then pauseRequested=true;updateRequested=m;save("PAUSED","Host requested update")
+    elseif m.action=="label"and type(m.nonce)=="string"then
+     -- Fixed prefix, own ID only, and only the configured host is accepted.
+     -- A repeated request is harmless and does not change checkpoints.
+     local label="Eclipse-Luna-"..os.getComputerID()
+     local ok,err=pcall(function()
+      if os.getComputerLabel()~=label then os.setComputerLabel(label)end
+      assert(os.getComputerLabel()==label,"Label not verified")
+     end)
+     rednet.send(S.host,{kind="label_reply",nonce=m.nonce,status=ok and "OK"or"ERROR",label=ok and label or nil,detail=not ok and tostring(err)or nil},C.proto)
     elseif not stale then
      if not revision and m.action=="pause"then pauseRequested=true;save("PAUSED","Paused by host")
      elseif not revision and m.action=="start"then pauseRequested=false;startSignal=true

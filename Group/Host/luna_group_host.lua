@@ -784,7 +784,7 @@ local function help()
  print("luna_group_host setup GATHERED")
  print("luna_group_host positions | status | run")
  print("luna_group_host remote POCKET_ID | remote off")
- print("luna_group_host parkheight Y | updateworkers")
+ print("luna_group_host parkheight Y | updateworkers | labelworkers")
  print("luna_group_host expand 8-or-17 new IDs")
  print("luna_group_host autoalign on|off")
  print("S=start/resume, P=pause, D=return to depot, 1-8=details")
@@ -870,6 +870,31 @@ if cmd=="updateworkers"then
  end
  for id in pairs(pending)do print(id..": OFFLINE / no acknowledgement")end
  print("Update finished; keep group paused until workers report ready")
+ return
+end
+if cmd=="labelworkers"then
+ assert(not S.active,"Pause the group before labelling")
+ C.modem()
+ local nonce=tostring(os.getComputerID())..":label:"..tostring(os.epoch and os.epoch("utc")or os.clock())
+ local pending={};for _,id in ipairs(S.ids)do pending[id]=true end
+ local deadline=os.clock()+35;local last=-100;local successful,failed=0,0
+ while next(pending)and os.clock()<deadline do
+  if os.clock()-last>=4 then
+   for id in pairs(pending)do rednet.send(id,{kind="command",action="label",nonce=nonce},C.proto)end
+   last=os.clock()
+  end
+  local id,m=rednet.receive(C.proto,1)
+  if pending[id]and type(m)=="table"and m.kind=="label_reply"and m.nonce==nonce then
+   local expected="Eclipse-Luna-"..id
+   if m.status=="OK"and m.label==expected then
+    successful=successful+1;print(id..": "..expected)
+   else failed=failed+1;print(id..": ERROR "..tostring(m.detail or "Label not verified"))end
+   pending[id]=nil
+  end
+ end
+ for id in pairs(pending)do failed=failed+1;print(id..": OFFLINE / no acknowledgement")end
+ print("Labels verified: "..successful.."/"..#S.ids)
+ if failed>0 then print("Run labelworkers again when remaining workers are online.")end
  return
 end
 local function indexOf(id)for i,n in ipairs(S.ids)do if id==n then return i end end end

@@ -235,3 +235,18 @@ For an already-running expanded host, install the latest host program while
 paused. New Turtles must use the latest worker file for this automatic setup;
 existing configured workers keep their checkpoints and positions. The pocket
 program does not require another update.
+
+
+### Name all workers from the host
+
+After installing the current host and worker versions, pause the fleet
+and exit the host dashboard with Ctrl+T. Run:
+
+    luna_fleet_host labelworkers
+
+Every registered, online Turtle sets its own label to `Eclipse-Luna-ID`
+(for example, `Eclipse-Luna-6944`). The host verifies acknowledgements
+and reports any offline or failed workers. Retry the command after those
+workers are loaded. The command replaces existing labels, but does not
+change any construction checkpoints, items, or park positions.
+Resume with `luna_fleet_host run` and S.
