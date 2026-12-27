@@ -473,3 +473,28 @@ one-command installer on each NEW worker whose setup was previously rejected.
 Leave waiting workers running until all unconfigured workers have reported.
 The host assigns one relocation lease at a time; it does not dig obstacles.
 Already configured workers need no changes.
+
+### Parallel alignment for the 64-worker convoy (latest)
+
+The four sequential groups of sixteen previously took turns occupying the
+alignment lanes and descending. This update replaces those four cohorts
+with one simultaneous approach and one simultaneous descent. The 64-worker
+flight planner colors intersecting horizontal routes with different safe
+heights. A barrier separates the X and Z alignment legs; paths at the same
+height are disjoint during each leg. Each worker then makes a short move
+within its own exclusive construction rectangle before the common DOWN
+barrier. Return follows the reverse route, also in parallel. In the
+published blueprint all 57 waves fit between Y225 and Y244; the old
+Y254 holding movement is no longer needed. Empty assignments remain idle
+at the depot. The maximum 5×5 chunk boundary, 16 loading docks, material
+manifests, progress and GPS safety checks are unchanged.
+
+Update the host and the already configured workers using the normal
+wireless `updateworkers` command. The Pocket remote is unchanged.
+For the earliest safe changeover, return all workers with D and wait at
+the paused next LOAD before exiting the host. If an upgrade is performed
+during a started wave or partially committed load, the host preserves the
+old phase schedule through that wave and activates parallel alignment
+only at the next LOAD. Never delete or reset checkpoints. All 57 route
+plans were checked for same-height intersections; actual server speed
+depends on chunk loading, wireless latency and Turtle movement time.

@@ -457,7 +457,63 @@ function G.translation64(origin,anchor,job)
  local r=G.region(origin,job)
  return r.x+18-anchor.x,r.z+18-anchor.z
 end
-local function steps64(origin,parks,job)
+-- Route all work rectangles concurrently. A path is an L-shaped set of
+-- horizontal block columns: intersecting paths during the same axis leg
+-- must use different heights. A barrier separates the X and Z legs.
+-- DSATUR colors this conflict graph; disjoint paths may share a height.
+-- Work anchors sit inside disjoint rectangles, so final repositioning
+-- to actual first/last blueprint blocks is collision-free.
+local parallelCache={}
+local function segment(x,z,tx,tz)
+ return {math.min(x,tx),math.max(x,tx),math.min(z,tz),math.max(z,tz)}
+end
+local function overlaps(a,b)
+ return a[1]<=b[2]and b[1]<=a[2]and a[3]<=b[4]and b[3]<=a[4]
+end
+function G.parallel64(origin,parks,job)
+ if #parks~=64 then return nil end
+ local c=parallelCache
+ if c.job==job and c.origin==origin and c.parks==parks then return c.routes end
+ local tx,tz=G.translation64(origin,parks[1],job)
+ local r=G.region(origin,job)
+ local routes,adj,degree,saturation,color={}, {}, {}, {}, {}
+ local n=0
+ for i=1,64 do
+  local a=G.rect64[job][i]
+  if a then
+   local x,z=parks[i].x+tx,parks[i].z+tz
+   local qx,qz=r.x+math.floor((a[2]+a[3])/2),r.z+math.floor((a[4]+a[5])/2)
+   routes[i]={x=qx,z=qz,parts={segment(x,z,qx,z),segment(qx,z,qx,qz)}}
+   adj[i]={};degree[i]=0;saturation[i]={};n=n+1
+  end
+ end
+ for i=1,64 do if routes[i]then
+  for j=i+1,64 do if routes[j]then
+   local a,b=routes[i].parts,routes[j].parts
+   if overlaps(a[1],b[1])or overlaps(a[2],b[2])then
+    adj[i][#adj[i]+1]=j;adj[j][#adj[j]+1]=i;degree[i]=degree[i]+1;degree[j]=degree[j]+1
+   end
+  end end
+ end end
+ for _=1,n do
+  local best,sat,deg
+  for i=1,64 do if routes[i]and not color[i]then
+   local count=0;for _ in pairs(saturation[i])do count=count+1 end
+   if not best or count>sat or count==sat and degree[i]>deg then best,sat,deg=i,count,degree[i]end
+  end end
+  local k=1;while saturation[best][k]do k=k+1 end
+  -- Y225..253 at origin Y160: above every construction block and
+  -- below the former holding plane. Fail safely to legacy cohorts if
+  -- an unexpected geometry ever needs more available heights.
+  if k>29 or origin.y+64+k>253 then parallelCache={job=job,origin=origin,parks=parks};return nil end
+  color[best]=k;routes[best].y=origin.y+64+k
+  for _,j in ipairs(adj[best])do saturation[j][k]=true end
+ end
+ for _,q in pairs(routes)do q.parts=nil end
+ parallelCache={job=job,origin=origin,parks=parks,routes=routes}
+ return routes
+end
+local function steps64(origin,parks,job,parallelRoutes)
  local tx,tz=G.translation64(origin,parks[1],job)
  local s={{kind="LOAD"},{kind="XLANE"}}
  local dx,dz=0,0
@@ -470,24 +526,40 @@ local function steps64(origin,parks,job)
   end
  end
  travel("x",tx);s[#s+1]={kind="ZLANE"};travel("z",tz)
- s[#s+1]={kind="HOLD64"}
- for c=1,4 do
-  s[#s+1]={kind="ALIGN64_LANE",cohort=c}
-  s[#s+1]={kind="ALIGN64",cohort=c}
-  s[#s+1]={kind="DOWN",cohort=c}
- end
- s[#s+1]={kind="BUILD"}
- for c=1,4 do
-  s[#s+1]={kind="UPBACK",cohort=c}
-  s[#s+1]={kind="ALIGNBACK64",cohort=c,dx=tx,dz=tz}
-  s[#s+1]={kind="HOLD64",cohort=c}
+ if parallelRoutes then
+  s[#s+1]={kind="ALIGN_LANES"}
+  s[#s+1]={kind="ALIGN_X"}
+  s[#s+1]={kind="ALIGN_Z"}
+  s[#s+1]={kind="ALIGN_TARGET"}
+  s[#s+1]={kind="DOWN"}
+  s[#s+1]={kind="BUILD"}
+  s[#s+1]={kind="UPBACK"}
+  s[#s+1]={kind="ALIGN_RETURN"}
+  s[#s+1]={kind="RETURN_Z",dx=tx,dz=tz}
+  s[#s+1]={kind="RETURN_X",dx=tx,dz=tz}
+ else
+  s[#s+1]={kind="HOLD64"}
+  for c=1,4 do
+   s[#s+1]={kind="ALIGN64_LANE",cohort=c}
+   s[#s+1]={kind="ALIGN64",cohort=c}
+   s[#s+1]={kind="DOWN",cohort=c}
+  end
+  s[#s+1]={kind="BUILD"}
+  for c=1,4 do
+   s[#s+1]={kind="UPBACK",cohort=c}
+   s[#s+1]={kind="ALIGNBACK64",cohort=c,dx=tx,dz=tz}
+   s[#s+1]={kind="HOLD64",cohort=c}
+  end
  end
  s[#s+1]={kind="ZLANE"};travel("z",0)
  s[#s+1]={kind="XLANE"};travel("x",0)
  s[#s+1]={kind="PARK"};return s
 end
-function G.steps(origin,parks,job,rowsFrom)
- if #parks==64 then return steps64(origin,parks,job)end
+function G.steps(origin,parks,job,rowsFrom,parallel64From)
+ if #parks==64 then
+  local routes=parallel64From and job>=parallel64From and G.parallel64(origin,parks,job)
+  return steps64(origin,parks,job,routes)
+ end
  if rowsFrom and job>=rowsFrom and #parks==25 then return rowSteps(origin,parks,job)end
  local a=parks[1];local b=G.formation(origin,job,1)
  local path={{dx=0,dz=0}};local dx,dz=0,0
@@ -1175,6 +1247,14 @@ if not S.directFrom then
  S.directFrom=(S.rowsFrom and S.job>=S.rowsFrom and (S.step~=1 or S.relocating))and S.job+1 or S.job
  persist()
 end
+-- Never change an already started wave's serial/phase schedule. A
+-- fully untouched LOAD boundary can switch now; otherwise finish it
+-- with the exact legacy cohort schedule and switch on the next wave.
+if S.expand64From and not S.parallel64From then
+ local untouched=S.step==1 and not S.relocating and not S.lease and not S.supply and not next(S.dockLeases or {})and not next(S.acks)
+ for _,id in ipairs(S.ids)do if (S.lastReleased[id]or 0)>=S.serial then untouched=false end end
+ S.parallel64From=untouched and S.job or S.job+1;persist()
+end
 local function activeRowsFrom()
  if S.job>=S.directFrom then return nil end
  return S.rowsFrom
@@ -1198,7 +1278,7 @@ local stepsCache,stepsJob
 local function step()
  if S.relocating then return {kind="RELOCATE",parkY=S.relocating.y}end
  if S.job>#G.jobs then return {kind="CLEANUP"}end
- if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom());stepsJob=S.job end
+ if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom(),S.parallel64From);stepsJob=S.job end
  return stepsCache[S.step]
 end
 local function advance()
@@ -1225,7 +1305,7 @@ local function advance()
  if S.depotRequested and (finished=="LOAD"or finished=="PARK"or finished=="RELOCATE"or finished=="CLEANUP")then
   S.depotRequested=nil;S.active=false
  end
- if not S.complete and not S.relocating and S.job<=#G.jobs and (G.jobs[S.job].wave==1 or (S.job>=S.balanceFrom and G.extra[S.job])) and (step().kind=="ALIGN"or step().kind=="ALIGN64_LANE"and step().cohort==1)then
+ if not S.complete and not S.relocating and S.job<=#G.jobs and (G.jobs[S.job].wave==1 or (S.job>=S.balanceFrom and G.extra[S.job])) and (step().kind=="ALIGN"or step().kind=="ALIGN64_LANE"and step().cohort==1 or step().kind=="ALIGN_LANES")then
   S.active=false;S.waitingRegion=true;S.autoAlignPending=S.autoAlign or nil
  end
  if wasActive~=S.active then bumpControl()end
@@ -1446,7 +1526,10 @@ local function onMessage(id,m)
    reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before balanced wave"});return
   end
   if p.kind=="RELOCATE"and m.parkCap~=2 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before relocating parks"});return end
-  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
+  local routes=S.parallel64From and S.job>=S.parallel64From and S.job<=#G.jobs and G.parallel64(S.origin,S.parks,S.job)
+  if routes and m.alignCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for parallel alignment"});return end
+  local lane=routes and routes[idx]or nil
+  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
  end
  local serial=C.integer(m.serial);assert(serial and serial>=1,"Invalid phase serial")
  if m.kind=="ack"then

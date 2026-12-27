@@ -290,7 +290,63 @@ function G.translation64(origin,anchor,job)
  local r=G.region(origin,job)
  return r.x+18-anchor.x,r.z+18-anchor.z
 end
-local function steps64(origin,parks,job)
+-- Route all work rectangles concurrently. A path is an L-shaped set of
+-- horizontal block columns: intersecting paths during the same axis leg
+-- must use different heights. A barrier separates the X and Z legs.
+-- DSATUR colors this conflict graph; disjoint paths may share a height.
+-- Work anchors sit inside disjoint rectangles, so final repositioning
+-- to actual first/last blueprint blocks is collision-free.
+local parallelCache={}
+local function segment(x,z,tx,tz)
+ return {math.min(x,tx),math.max(x,tx),math.min(z,tz),math.max(z,tz)}
+end
+local function overlaps(a,b)
+ return a[1]<=b[2]and b[1]<=a[2]and a[3]<=b[4]and b[3]<=a[4]
+end
+function G.parallel64(origin,parks,job)
+ if #parks~=64 then return nil end
+ local c=parallelCache
+ if c.job==job and c.origin==origin and c.parks==parks then return c.routes end
+ local tx,tz=G.translation64(origin,parks[1],job)
+ local r=G.region(origin,job)
+ local routes,adj,degree,saturation,color={}, {}, {}, {}, {}
+ local n=0
+ for i=1,64 do
+  local a=G.rect64[job][i]
+  if a then
+   local x,z=parks[i].x+tx,parks[i].z+tz
+   local qx,qz=r.x+math.floor((a[2]+a[3])/2),r.z+math.floor((a[4]+a[5])/2)
+   routes[i]={x=qx,z=qz,parts={segment(x,z,qx,z),segment(qx,z,qx,qz)}}
+   adj[i]={};degree[i]=0;saturation[i]={};n=n+1
+  end
+ end
+ for i=1,64 do if routes[i]then
+  for j=i+1,64 do if routes[j]then
+   local a,b=routes[i].parts,routes[j].parts
+   if overlaps(a[1],b[1])or overlaps(a[2],b[2])then
+    adj[i][#adj[i]+1]=j;adj[j][#adj[j]+1]=i;degree[i]=degree[i]+1;degree[j]=degree[j]+1
+   end
+  end end
+ end end
+ for _=1,n do
+  local best,sat,deg
+  for i=1,64 do if routes[i]and not color[i]then
+   local count=0;for _ in pairs(saturation[i])do count=count+1 end
+   if not best or count>sat or count==sat and degree[i]>deg then best,sat,deg=i,count,degree[i]end
+  end end
+  local k=1;while saturation[best][k]do k=k+1 end
+  -- Y225..253 at origin Y160: above every construction block and
+  -- below the former holding plane. Fail safely to legacy cohorts if
+  -- an unexpected geometry ever needs more available heights.
+  if k>29 or origin.y+64+k>253 then parallelCache={job=job,origin=origin,parks=parks};return nil end
+  color[best]=k;routes[best].y=origin.y+64+k
+  for _,j in ipairs(adj[best])do saturation[j][k]=true end
+ end
+ for _,q in pairs(routes)do q.parts=nil end
+ parallelCache={job=job,origin=origin,parks=parks,routes=routes}
+ return routes
+end
+local function steps64(origin,parks,job,parallelRoutes)
  local tx,tz=G.translation64(origin,parks[1],job)
  local s={{kind="LOAD"},{kind="XLANE"}}
  local dx,dz=0,0
@@ -303,24 +359,40 @@ local function steps64(origin,parks,job)
   end
  end
  travel("x",tx);s[#s+1]={kind="ZLANE"};travel("z",tz)
- s[#s+1]={kind="HOLD64"}
- for c=1,4 do
-  s[#s+1]={kind="ALIGN64_LANE",cohort=c}
-  s[#s+1]={kind="ALIGN64",cohort=c}
-  s[#s+1]={kind="DOWN",cohort=c}
- end
- s[#s+1]={kind="BUILD"}
- for c=1,4 do
-  s[#s+1]={kind="UPBACK",cohort=c}
-  s[#s+1]={kind="ALIGNBACK64",cohort=c,dx=tx,dz=tz}
-  s[#s+1]={kind="HOLD64",cohort=c}
+ if parallelRoutes then
+  s[#s+1]={kind="ALIGN_LANES"}
+  s[#s+1]={kind="ALIGN_X"}
+  s[#s+1]={kind="ALIGN_Z"}
+  s[#s+1]={kind="ALIGN_TARGET"}
+  s[#s+1]={kind="DOWN"}
+  s[#s+1]={kind="BUILD"}
+  s[#s+1]={kind="UPBACK"}
+  s[#s+1]={kind="ALIGN_RETURN"}
+  s[#s+1]={kind="RETURN_Z",dx=tx,dz=tz}
+  s[#s+1]={kind="RETURN_X",dx=tx,dz=tz}
+ else
+  s[#s+1]={kind="HOLD64"}
+  for c=1,4 do
+   s[#s+1]={kind="ALIGN64_LANE",cohort=c}
+   s[#s+1]={kind="ALIGN64",cohort=c}
+   s[#s+1]={kind="DOWN",cohort=c}
+  end
+  s[#s+1]={kind="BUILD"}
+  for c=1,4 do
+   s[#s+1]={kind="UPBACK",cohort=c}
+   s[#s+1]={kind="ALIGNBACK64",cohort=c,dx=tx,dz=tz}
+   s[#s+1]={kind="HOLD64",cohort=c}
+  end
  end
  s[#s+1]={kind="ZLANE"};travel("z",0)
  s[#s+1]={kind="XLANE"};travel("x",0)
  s[#s+1]={kind="PARK"};return s
 end
-function G.steps(origin,parks,job,rowsFrom)
- if #parks==64 then return steps64(origin,parks,job)end
+function G.steps(origin,parks,job,rowsFrom,parallel64From)
+ if #parks==64 then
+  local routes=parallel64From and job>=parallel64From and G.parallel64(origin,parks,job)
+  return steps64(origin,parks,job,routes)
+ end
  if rowsFrom and job>=rowsFrom and #parks==25 then return rowSteps(origin,parks,job)end
  local a=parks[1];local b=G.formation(origin,job,1)
  local path={{dx=0,dz=0}};local dx,dz=0,0
@@ -898,7 +970,7 @@ end
 assert(cmd=="auto"or cmd=="recover","Unknown command")
 assert(S and S.id==B.id,"Configure group first")
 local O,D,park=S.origin,S.load and S.load.dock or S.dock,S.park
-local flight=S.expand64From and G.align64(O,S.index)or O.y+66+S.index;local dockFlight
+local flight=S.parallelLane and S.parallelLane.job==S.job and S.parallelLane.y or S.expand64From and G.align64(O,S.index)or O.y+66+S.index;local dockFlight
 local function useDock(d)
  D=d or S.dock
  dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2+(D.slot and D.slot-1 or 0))
@@ -926,10 +998,14 @@ local function calibrate()
  for i=1,4 do
   guard()
   if turtle.forward()then
-   local q=locate();local dx,dz=q.x-P.x,q.z-P.z
+   -- Always undo the probe, including an uncertain GPS fix. Otherwise
+   -- a one-block drift could put a worker on another colored route.
+   local ok,q=pcall(locate)
+   assert(turtle.back(),"Cannot return after GPS calibration")
+   if not ok then error(q,0)end
+   local dx,dz=q.x-P.x,q.z-P.z
    for d,v in ipairs(dirs)do if v[1]==dx and v[2]==dz and q.y==P.y then heading=d end end
    assert(heading,"Heading calibration failed")
-   assert(turtle.back(),"Cannot return after GPS calibration")
    checkGPS();return
   end
   assert(turtle.turnRight(),"Turn failed")
@@ -1227,6 +1303,28 @@ local function doPhase(p)
  elseif kind=="MOVE64"then
   assert(P.y==G.cruise64(O,park,p.axis),"Wrong cruise lane")
   horiz(park.x+p.dx,park.z+p.dz);checkGPS()
+ elseif kind=="ALIGN_LANES"then
+  assert(S.parallelLane and S.parallelLane.job==job,"Missing parallel lane")
+  local dx,dz=G.translation64(O,{x=S.dock.x,z=S.dock.z-8},job)
+  assert(P.x==park.x+dx and P.z==park.z+dz,"Not above assigned formation column");vertical(flight);checkGPS()
+ elseif kind=="ALIGN_X"then
+  local lane=assert(S.parallelLane,"Missing parallel lane")
+  local dx,dz=G.translation64(O,{x=S.dock.x,z=S.dock.z-8},job);local sx=park.x+dx
+  assert(P.y==flight and P.z==park.z+dz and P.x>=math.min(sx,lane.x)and P.x<=math.max(sx,lane.x),"Outside assigned X alignment lane")
+  horiz(lane.x,P.z);checkGPS()
+ elseif kind=="ALIGN_Z"then
+  local lane=assert(S.parallelLane,"Missing parallel lane")
+  local _,dz=G.translation64(O,{x=S.dock.x,z=S.dock.z-8},job);local sz=park.z+dz
+  assert(P.y==flight and P.x==lane.x and P.z>=math.min(sz,lane.z)and P.z<=math.max(sz,lane.z),"Outside assigned Z alignment lane")
+  horiz(lane.x,lane.z);checkGPS()
+ elseif kind=="ALIGN_TARGET"then
+  local x,_,z=target(job);assert(P.y==flight);horiz(x,z);checkGPS()
+ elseif kind=="ALIGN_RETURN"then
+  local lane=assert(S.parallelLane,"Missing parallel lane");assert(P.y==flight);horiz(lane.x,lane.z);checkGPS()
+ elseif kind=="RETURN_Z"then
+  local lane=assert(S.parallelLane,"Missing parallel lane");local sz=park.z+p.dz;assert(P.y==flight and P.x==lane.x and P.z>=math.min(sz,lane.z)and P.z<=math.max(sz,lane.z),"Outside assigned Z return lane");horiz(P.x,sz);checkGPS()
+ elseif kind=="RETURN_X"then
+  local lane=assert(S.parallelLane,"Missing parallel lane");local sx=park.x+p.dx;assert(P.y==flight and P.z==park.z+p.dz and P.x>=math.min(sx,lane.x)and P.x<=math.max(sx,lane.x),"Outside assigned X return lane");horiz(sx,park.z+p.dz);checkGPS()
  elseif kind=="HOLD64"then vertical(O.y+94);checkGPS()
  elseif kind=="ALIGN64_LANE"then vertical(flight);checkGPS()
  elseif kind=="ALIGN64"then local x,_,z=target(job);assert(P.y==flight);horiz(x,z);checkGPS()
@@ -1347,7 +1445,7 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="GO"and not pauseRequested and blocked and retryAt and os.clock()>=retryAt then
@@ -1378,6 +1476,27 @@ local function loop()
       S.expand64From=big;S.fleetSize=64;flight=G.align64(O,S.index);jobs=nil;save("READY","Expanded 64-worker allocation saved",true)
      end
      if S.expandFrom then assert((S.fleetSize==16 or S.fleetSize==25 or S.fleetSize==64)and S.fleetSize==poll.fleetSize,"Fleet size mismatch")end
+     local parallelFrom=poll.parallel64From
+     assert(not S.parallel64From or S.parallel64From==parallelFrom,"Parallel route schedule changed; do not roll back host")
+     if parallelFrom and not S.parallel64From then
+      S.parallel64From=parallelFrom;save("READY","Parallel route schedule saved",true)
+     end
+     if poll.alignY then
+      assert(S.expand64From and parallelFrom and poll.job>=parallelFrom and C.integer(poll.alignY)and poll.alignY>=O.y+65 and poll.alignY<=253,"Invalid parallel flight height")
+      local ax,az=C.integer(poll.alignX),C.integer(poll.alignZ)
+      local lo,hi,zlo,zhi=G.areaFor(O,poll.job,S.index,S.balanceFrom,S.expandFrom,S.fleetSize,S.expand64From)
+      assert(lo and ax and az and ax>=lo and ax<=hi and az>=zlo and az<=zhi,"Parallel anchor outside work rectangle")
+      local lane=S.parallelLane
+      assert(not lane or lane.job~=poll.job or lane.y==poll.alignY and lane.x==ax and lane.z==az,"Parallel route changed within wave")
+      if not lane or lane.job~=poll.job then
+       S.parallelLane={job=poll.job,y=poll.alignY,x=ax,z=az};save("READY","Parallel flight lane saved",true)
+      end
+      flight=poll.alignY
+     else
+      -- Legacy wave, fallback, idle worker with no rectangle, or cleanup.
+      assert(not S.parallelLane or S.parallelLane.job~=poll.job,"Host omitted committed parallel flight lane")
+      flight=S.expand64From and G.align64(O,S.index)or O.y+66+S.index
+     end
      if not jobs then partition(poll.oldDone,S.balanceFrom,S.expandFrom,S.fleetSize)end
      assert(poll.serial>=S.serial,"Host phase moved backwards")
      if poll.serial>S.serial then
