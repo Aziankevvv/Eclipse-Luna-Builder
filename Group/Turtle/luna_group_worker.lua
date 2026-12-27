@@ -556,6 +556,7 @@ assert(S and S.id==B.id,"Configure group first")
 local O,D,park=S.origin,S.dock,S.park
 local flight=O.y+66+S.index;local dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2)
 local replies,pauseRequested,startSignal,updateRequested={},false,false,nil
+local controlRev=-1
 local P,heading,lastReport=nil,nil,-100
 local jobs,oldVector=nil,nil
 local function send(force)
@@ -885,8 +886,17 @@ local function doUpdate(m)
  rednet.send(S.host,{kind="update_reply",nonce=m.nonce,status=changed and"INSTALLED"or"ALREADY",hash=hash},C.proto)
  if changed then sleep(1);os.reboot()end
 end
+local function transientFailure(err)
+ local s=tostring(err)
+ -- Only idempotent navigation/connection failures. Never automatically
+ -- retry material mismatches, uncertain placements or invalid checkpoints.
+ return s:find("Movement blocked at ",1,true)or s:find("GPS unavailable:",1,true)
+  or s:find("No clear direction for GPS calibration",1,true)
+  or s:find("Shared chest offline",1,true)
+  or s:find("Shared chest unavailable",1,true)
+end
 local function loop()
- local blocked=false
+ local blocked=false;local retryAt=nil
  local ok,why=pcall(function()
   repeat local r=request("ready",{oldDone=S.oldDone,park=S.park},true);if r and r.status=="OK"then break end;sleep(1)until false
  end)
@@ -897,11 +907,17 @@ local function loop()
    local ok,err=pcall(doUpdate,m)
    if not ok then rednet.send(S.host,{kind="update_reply",nonce=m.nonce,status="ERROR",detail=tostring(err)},C.proto);print("UPDATE: "..tostring(err))end
   end
-  if startSignal then blocked=false;startSignal=false end
-  if not blocked then
-   local poll=request("poll",{parkCap=2,balanceCap=1},true)
+  if startSignal then blocked=false;retryAt=nil;startSignal=false end
+  do
+   -- Keep polling even after a genuine failure. Only a *new* start
+   -- revision clears the failure; repeated GO at the same revision does not.
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1},true)
+   if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
-   if poll and poll.status=="GO"and not pauseRequested then
+   if poll and poll.status=="GO"and not pauseRequested and blocked and retryAt and os.clock()>=retryAt then
+    blocked=false;retryAt=nil
+   end
+   if poll and poll.status=="GO"and not pauseRequested and not blocked then
     local worked,err=pcall(function()
      local from=poll.balanceFrom
      assert(not S.balanceFrom or S.balanceFrom==from,"Work allocation changed; do not roll back host")
@@ -924,8 +940,12 @@ local function loop()
      assert(request("ack",{serial=S.serial,done=S.done}).status=="OK")
     end)
     if not worked then
-     local wasPause=pauseRequested;local found,actual=pcall(locate);if found then P=actual end;heading=nil
-     save(wasPause and"PAUSED"or"BLOCKED",tostring(err));print(S.status..": "..tostring(err));blocked=not wasPause
+     local interrupted=tostring(err)=="PAUSE_REQUEST"or pauseRequested
+     local found,actual=pcall(locate);if found then P=actual end;heading=nil
+     blocked=not interrupted
+     retryAt=blocked and transientFailure(err)and(os.clock()+2)or nil
+     save(interrupted and"PAUSED"or"BLOCKED",(retryAt and"Retry in 2s: "or"")..tostring(err))
+     print(S.status..": "..tostring(S.detail))
     end
    else if S.status~="READY"and not S.stageDone and pauseRequested then S.status="PAUSED"end;send(false)end
   end
@@ -935,12 +955,31 @@ end
 local function listen()
  while true do local id,m=rednet.receive(C.proto)
   if id==S.host and type(m)=="table"then
+   -- Revisioned control state is attached to every reply, so a dropped
+   -- START packet cannot leave a Turtle permanently paused. Delayed older
+   -- messages cannot undo a newer start/pause request.
+   local revision=type(m.controlRev)=="number" and m.controlRev or nil
+   local stale=revision and revision<controlRev
+   if revision and not stale and type(m.running)=="boolean"then
+    local newer=revision>controlRev
+    controlRev=revision
+    if m.running then
+     pauseRequested=false
+     if newer then startSignal=true end
+    else
+     local changed=not pauseRequested
+     pauseRequested=true
+     if changed and S.status~="BLOCKED"then save("PAUSED","Paused by host")end
+    end
+   end
    if m.kind=="command"then
-    if m.action=="pause"then pauseRequested=true;save("PAUSED","Paused by host")
-    elseif m.action=="start"then pauseRequested=false;startSignal=true
-    elseif m.action=="status"then send(true)
-    elseif m.action=="update"then pauseRequested=true;updateRequested=m;save("PAUSED","Host requested update")end
-   else replies[m.kind]=m end
+    if m.action=="update"then pauseRequested=true;updateRequested=m;save("PAUSED","Host requested update")
+    elseif not stale then
+     if not revision and m.action=="pause"then pauseRequested=true;save("PAUSED","Paused by host")
+     elseif not revision and m.action=="start"then pauseRequested=false;startSignal=true
+     elseif m.action=="status"then send(true)end
+    end
+   elseif not stale or m.kind~="poll_reply"then replies[m.kind]=m end
   end
  end
 end

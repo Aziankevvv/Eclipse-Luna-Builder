@@ -101,3 +101,8 @@ The generated plan fills the 166 previously empty assignments in the original 57
 ## Return to depot
 
 Press D or tap **RETURN** on the host / **D DEPOT** on the pocket. The request is saved across restarts. If the Turtles are loading material, they finish the current exclusive dock transfers and park, without departing. If they are already in flight or building, they finish that material wave and return together to their individual depot parks. At the next safe park barrier the host pauses automatically. The 9/12-chunk arrival gate must still be confirmed if reached; the return request does not override chunk-loading safety. Press S to continue with the saved materials and progress. P still pauses immediately; it does not discard a pending return request.
+
+
+## Start/pause synchronization
+
+A paused or blocked worker keeps polling the host. A durable, increasing control revision accompanies host responses, so a missed START broadcast is recovered automatically and delayed PAUSE messages cannot override a newer START. Transient movement blocks, temporary GPS unavailability and temporary shared-chest offline errors retry on the affected worker after two seconds, only while the host is running. Incorrect blocks, inventory mismatches, uncertain placement results and invalid checkpoints remain blocked until an explicit start after investigation. Previous compatible workers receive a throttled start reminder while reporting PAUSED. Update the host and workers without resetting state; the pocket program is unchanged.

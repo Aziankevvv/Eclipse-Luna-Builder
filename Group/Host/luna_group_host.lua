@@ -640,7 +640,12 @@ local function persist()C.save(base,S);C.save(base,S)end
 -- Keep the in-flight legacy wave and its manifests/cursors unchanged.
 -- On migration, enable new rectangles only at the next wave boundary.
 if S.balanceFrom==nil then S.balanceFrom=S.job+1;persist()end
-local function reply(id,m)rednet.send(id,m,C.proto)end
+if S.controlRev==nil then S.controlRev=0;persist()end
+local function bumpControl()S.controlRev=S.controlRev+1 end
+local function reply(id,m)
+ m.controlRev=S.controlRev;m.running=S.active and not S.complete or false
+ rednet.send(id,m,C.proto)
+end
 local function allReady()
  for _,id in ipairs(S.ids)do if S.ready[id]==nil then return false end end;return true
 end
@@ -661,6 +666,7 @@ end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
  assert(not S.lease,"Cannot advance while a dock lease is held")
+ local wasActive=S.active
  local finished=step().kind
  if S.relocating then
   for _,p in ipairs(S.parks)do p.y=S.relocating.y end
@@ -684,9 +690,10 @@ local function advance()
  if not S.complete and not S.relocating and S.job<=#G.jobs and (G.jobs[S.job].wave==1 or (S.job>=S.balanceFrom and G.extra[S.job])) and step().kind=="ALIGN"then
   S.active=false;S.waitingRegion=true
  end
+ if wasActive~=S.active then bumpControl()end
  persist()
 end
-local lastSeen,queue,queued={},{},{}
+local lastSeen,queue,queued,legacyResend={},{},{},{}
 local function removeQueue(id)
  queued[id]=nil
  for i=#queue,1,-1 do if queue[i]==id then table.remove(queue,i)end end
@@ -717,6 +724,12 @@ local function onMessage(id,m)
   if S.complete then reply(id,{kind="poll_reply",status="COMPLETE"});return end
   if not S.active or not allReady()then reply(id,{kind="poll_reply",status="WAIT",detail="Awaiting all workers / start"});return end
   local p=step()
+  -- A previous-version worker may have missed the one-shot START.
+  -- Resend only to a worker reporting PAUSED, not to an errored worker.
+  local report=S.reports[id]
+  if m.controlCap~=1 and report and report.status=="PAUSED"and os.clock()-(legacyResend[id]or -100)>=3 then
+   legacyResend[id]=os.clock();reply(id,{kind="command",action="start"})
+  end
   if S.job>=S.balanceFrom and S.job<=#G.jobs and m.balanceCap~=1 then
    reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before balanced wave"});return
   end
@@ -799,7 +812,7 @@ local function command(action)
    if not S.waitingRegion then S.active=true end
   end
  end
- if action=="start"or action=="pause"or action=="depot"then persist()end
+ if action=="start"or action=="pause"or action=="depot"then if accepted then bumpControl()end;persist()end
  if accepted then
   local signal=action=="depot"and(S.active and"start"or"pause")or action
   for _,id in ipairs(S.ids)do reply(id,{kind="command",action=signal})end
