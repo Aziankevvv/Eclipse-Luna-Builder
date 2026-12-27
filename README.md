@@ -14,9 +14,9 @@ A floating lunar station blueprint and autonomous building system for **Tekkit S
 - Stops on unexpected blocks, missing stock or blocked movement; never automatically digs.
 - Includes a legacy Schematica schematic and exact material counts.
 
-## Recommended: central network stock
+## Recommended: single Crystal Chest
 
-Use the [Network stock edition](Network/README.md) if you have a dedicated wired inventory network or Energy Condensers. It uses just three dock chests and automatically supplies the Turtle from registered resources. The original 16-chest edition below remains available.
+Use the [Single Chest edition](SingleDock/README.md) with one shared pickup, fuel and return dock. It supplies the Turtle from registered wired resources and Energy Condensers. The [three-chest Network edition](Network/README.md) and original 16-chest edition below remain available.
 
 ## Installation
 
