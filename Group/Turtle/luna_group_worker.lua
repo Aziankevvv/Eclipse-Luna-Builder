@@ -1038,12 +1038,13 @@ local function localRoute(inbound)
  local aisleZ=S.dock.z-1
  vertical(dockFlight);checkGPS()
  if inbound then
-  if P.z==D.z then assert(P.x==D.x,"Wrong dock column")
+  if P.z==D.z then
+   if P.x~=D.x then horiz(P.x,aisleZ);horiz(D.x,aisleZ);horiz(D.x,D.z)end
   elseif P.z==aisleZ then horiz(D.x,aisleZ);horiz(D.x,D.z)
   else horiz(aisleX,P.z);horiz(aisleX,aisleZ);horiz(D.x,aisleZ);horiz(D.x,D.z)end
   vertical(D.y)
  else
-  if P.z==D.z then assert(P.x==D.x,"Wrong dock column");horiz(D.x,aisleZ)end
+  if P.z==D.z then horiz(P.x,aisleZ)end
   if P.z~=park.z then horiz(aisleX,P.z);horiz(aisleX,park.z)end
   horiz(park.x,park.z);vertical(park.y)
  end
@@ -1283,12 +1284,21 @@ local function loadPhase(cleanup)
  assert(request("release",{serial=S.serial}).status=="OK")
  S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At park, waiting for group",true)
 end
+-- An inactive helper or returning worker can safely wait at a nearby,
+-- verified depot position. At the next parked barrier the host corrects it
+-- before any loading or departure. Never divert a live construction task.
+local function deferParkCorrection(p)
+ if p.parkFixCap~=1 or not S.expand64From or eq(P,park)then return false end
+ if P.x<O.x-23 or P.x>O.x+9 or P.z<S.dock.z-9 or P.z>S.dock.z-1 or P.y<S.dock.y or P.y>O.y+94 then return false end
+ checkGPS();sleep(.2);checkGPS();save("PARK CHECK","Mispark detected; waiting for safe depot correction",true);return true
+end
 local function doPhase(p)
  local kind=p.phase;local job=p.job
  if p.cohort and G.cohort64(S.index)~=p.cohort then return end
  -- Empty helpers do not occupy live flight columns. Once loaded or
  -- cleared they remain at their own depot park, acknowledging each phase.
  if S.expandFrom and job>=S.expandFrom and jobs[job]and jobs[job].n==0 and kind~="LOAD"and kind~="CLEANUP"and kind~="RELOCATE"then
+  if not eq(P,park)and deferParkCorrection(p)then return end
   assert(eq(P,park),"Idle worker must remain at depot");checkGPS();return
  end
  if kind=="LOAD"then loadPhase(false)
@@ -1350,7 +1360,9 @@ local function doPhase(p)
  elseif kind=="ALIGNBACK"then
   local f=G.formation(O,job,S.index);assert(P.y==flight);horiz(f.x,f.z);checkGPS()
  elseif kind=="DOWN"then local x,y,z=target(job);assert(P.x==x and P.z==z,"Not above assigned column");vertical(y);checkGPS()
- elseif kind=="PARK"then assert(P.x==park.x and P.z==park.z,"Not above park");vertical(park.y);checkGPS()
+ elseif kind=="PARK"then
+  if (P.x~=park.x or P.z~=park.z)and deferParkCorrection(p)then return end
+  assert(P.x==park.x and P.z==park.z,"Not above park");vertical(park.y);checkGPS()
  elseif kind=="BUILD"then
   local q=jobs[job];if q.n==0 then return end
   local lo,hi,zlo,zhi=G.areaFor(O,job,S.index,S.balanceFrom,S.expandFrom,S.fleetSize,S.expand64From)
@@ -1429,6 +1441,32 @@ local function retryDelay(err)
   or s:find("Shared chest offline",1,true)
   or s:find("Shared chest unavailable",1,true)then return 2 end
 end
+-- Only a host-granted, parked barrier can invoke this route. Never dig,
+-- drop cargo, reset serial/cursor, or touch a dock lease during correction.
+local function auditPark(poll)
+ assert(S.stageDone and not S.load and S.serial<poll.serial,"Park check requires a completed previous phase")
+ assert(eq(park,poll.park),"Park assignment mismatch")
+ P=locate()
+ if not eq(P,park)then sleep(.2);assert(eq(P,locate()),"Uncertain GPS: inconsistent park position")end
+ local reply=request("parkcheck",{serial=poll.serial,pos=P},true)
+ if not reply then return end
+ if reply.status=="FIX"then
+  guard();assert(eq(reply.park,park),"Invalid park correction target");checkGPS()
+  assert(math.abs(P.x-park.x)<=32 and math.abs(P.z-park.z)<=8 and P.y>=S.dock.y and P.y<=O.y+94,"Outside safe depot correction range")
+  local safeY=math.max(P.y,park.y+3,O.y+24)
+  local need=math.abs(safeY-P.y)+math.abs(safeY-park.y)+math.abs(P.x-park.x)+math.abs(P.z-park.z)+4
+  assert(fuel()>=need,"Refuel before park correction")
+  save("RE-PARKING","Returning to "..C.pos(park),true)
+  vertical(safeY);checkGPS();calibrate();horiz(park.x,park.z);checkGPS()
+  vertical(park.y);checkGPS();assert(eq(P,park),"Park verification failed")
+  save("PARKED","GPS park corrected",true)
+  request("parkcheck",{serial=poll.serial,pos=P},true)
+ elseif reply.status=="OK"then
+  if S.status~="PARKED"then save("PARKED","GPS park verified")end
+ else
+  S.status="PARK CHECK";S.detail=reply.detail;send(false)
+ end
+end
 local function loop()
  local blocked=false;local retryAt=nil
  local ok,why=pcall(function()
@@ -1445,9 +1483,17 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=64,rowCap=1,dockCap=3,alignCap=1,parkFixCap=1},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
+   if poll and poll.status=="PARK_CHECK"and not pauseRequested then
+    local ok,err=pcall(auditPark,poll)
+    if ok and eq(P,park) then blocked=false;retryAt=nil
+    elseif not ok then
+     heading=nil;local found,actual=pcall(locate);if found then P=actual end
+     local delay=gpsFailure(err)and 1 or 2;save("BLOCKED","Retry in "..delay.."s: Park correction: "..tostring(err));sleep(delay)
+    end
+   end
    if poll and poll.status=="GO"and not pauseRequested and blocked and retryAt and os.clock()>=retryAt then
     blocked=false;retryAt=nil
    end

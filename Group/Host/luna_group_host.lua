@@ -1281,6 +1281,30 @@ local function step()
  if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom(),S.parallel64From);stepsJob=S.job end
  return stepsCache[S.step]
 end
+-- Automatic park audit. No flight/transfer phase is abandoned. At a parked
+-- barrier all workers report live GPS before any normal work is granted.
+-- A single durable move lease keeps correction paths separate.
+local function parkBoundary()
+ local p=step()
+ return not S.complete and #S.ids==64 and not S.relocating and
+  (p.kind=="LOAD" or p.kind=="CLEANUP" or (S.step==2 and (p.kind=="UP" or p.kind=="XLANE")))
+end
+local function startParkAudit()
+ if parkBoundary() and S.parkAuditSerial~=S.serial then
+  S.parkAuditSerial=S.serial;S.parkAudit={seen={},verified={}}
+ end
+end
+-- On first installation, only start immediately for a never-started
+-- expansion. A running legacy phase could already have unreported work;
+-- it finishes normally and automatically audits at the next barrier.
+if parkBoundary() and S.parkAuditSerial~=S.serial and S.step==1 and not S.active
+ and S.job==S.expand64From and not allReady() and not next(S.acks)
+ and not S.lease and not next(S.dockLeases or {}) and not S.supply then
+ startParkAudit();persist()
+end
+-- Reports from an unfinished audit are safe to refresh on reboot. Retain the
+-- exclusive relocation lease (if any) until the same worker verifies arrival.
+if S.parkAudit then S.parkAudit.seen={};S.parkAudit.verified={} end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
  assert(not S.lease and not next(S.dockLeases or {}),"Cannot advance while a dock lease is held")
@@ -1300,6 +1324,7 @@ local function advance()
   end
  end
  S.acks={}
+ S.parkAudit=nil;startParkAudit()
  -- The durable depot request never abandons a load lease or partial
  -- construction cursor. Stop at the next all-worker park barrier.
  if S.depotRequested and (finished=="LOAD"or finished=="PARK"or finished=="RELOCATE"or finished=="CLEANUP")then
@@ -1508,6 +1533,10 @@ local function onMessage(id,m)
   if S.complete then reply(id,{kind="poll_reply",status="COMPLETE"});return end
   if not S.active or not allReady()then reply(id,{kind="poll_reply",status="WAIT",detail="Awaiting all workers / start"});return end
   local p=step()
+  if S.parkAudit then
+   if S.parkAudit.verified[id] then reply(id,{kind="poll_reply",status="WAIT",detail="Other workers checking depot positions"});return end
+   reply(id,{kind="poll_reply",status=m.parkFixCap==1 and "PARK_CHECK"or"WAIT",serial=S.serial,park=S.parks[idx],detail="Checking assigned depot positions"});return
+  end
   if S.docks and (not (m.dockCap==3 or #S.docks<=8 and m.dockCap==2 or #S.docks==4 and m.dockCap==1))then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for "..#S.docks.." docks"});return end
   if not launchReady(idx,p)then reply(id,{kind="poll_reply",status="WAIT",detail="Waiting for front bank: 4-block spacing"});return end
   if activeRowsFrom() and S.job>=activeRowsFrom() and m.rowCap~=1 then
@@ -1529,9 +1558,42 @@ local function onMessage(id,m)
   local routes=S.parallel64From and S.job>=S.parallel64From and S.job<=#G.jobs and G.parallel64(S.origin,S.parks,S.job)
   if routes and m.alignCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for parallel alignment"});return end
   local lane=routes and routes[idx]or nil
-  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
+  reply(id,{kind="poll_reply",status="GO",parkFixCap=#S.ids==64 and 1 or nil,serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
+ end
+ if m.kind=="parkcheck"then
+  local a=S.parkAudit
+  local function result(status,detail)reply(id,{kind="parkcheck_reply",serial=m.serial,status=status,detail=detail,park=S.parks[idx]})end
+  if not a or m.serial~=S.serial then result("WAIT","Park audit finished; poll again");return end
+  if not S.active then result("WAIT","Paused by host");return end
+  local q=m.pos;local p=S.parks[idx]
+  assert(type(q)=="table"and C.integer(q.x)and C.integer(q.y)and C.integer(q.z),"Invalid park GPS")
+  a.seen[id]={x=q.x,y=q.y,z=q.z}
+  if samePos(q,p)then
+   a.verified[id]=true
+   if a.lease==id then a.lease=nil;persist()end
+   local all=true;for _,peer in ipairs(S.ids)do if not a.verified[peer]then all=false;break end end
+   if all and not a.lease then S.parkAudit=nil;persist()end
+   result("OK","Park verified");return
+  end
+  a.verified[id]=nil
+  -- Same compact depot footprint, no movement over the build. Only one
+  -- correction is permitted and the assigned target must be vacant.
+  local minX,maxX,minZ,maxZ=math.huge,-math.huge,math.huge,-math.huge
+  for _,v in ipairs(S.parks)do minX=math.min(minX,v.x);maxX=math.max(maxX,v.x);minZ=math.min(minZ,v.z);maxZ=math.max(maxZ,v.z)end
+  if q.x<minX-1 or q.x>maxX+1 or q.z<minZ-1 or q.z>maxZ+1 or q.y<S.dock.y or q.y>S.origin.y+94 then result("WAIT","Wrong park outside safe depot; inspect GPS");return end
+  if a.lease and a.lease~=id then result("WAIT","Another worker correcting its park");return end
+  for _,peer in ipairs(S.ids)do
+   if peer~=id and not a.seen[peer]then result("WAIT","Waiting for all depot GPS positions");return end
+   if peer~=id and samePos(a.seen[peer],p)then result("WAIT","Assigned park occupied; inspect worker positions");return end
+  end
+  if not a.lease then a.lease=id;persist()end
+  result("FIX","Correcting park via safe depot lane");return
  end
  local serial=C.integer(m.serial);assert(serial and serial>=1,"Invalid phase serial")
+ if S.parkAudit then
+  if m.kind=="ack"and serial<S.serial then reply(id,{kind="ack_reply",serial=serial,status="OK"})end
+  return
+ end
  if m.kind=="ack"then
   if serial<S.serial or S.complete then reply(id,{kind="ack_reply",serial=serial,status="OK"});return end
   assert(serial==S.serial and S.ready[id]~=nil,"Invalid barrier acknowledgement")
@@ -1610,7 +1672,7 @@ local function handle(id,m)
  if not indexOf(id)or type(m)~="table"then return end
  local ok,err=pcall(onMessage,id,m)
  if not ok then
-  local kind=({config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  local kind=({parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
   if kind then local msg=tostring(err);local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end

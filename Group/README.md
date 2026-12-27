@@ -474,7 +474,7 @@ Leave waiting workers running until all unconfigured workers have reported.
 The host assigns one relocation lease at a time; it does not dig obstacles.
 Already configured workers need no changes.
 
-### Parallel alignment for the 64-worker convoy (latest)
+### Parallel alignment for the 64-worker convoy
 
 The four sequential groups of sixteen previously took turns occupying the
 alignment lanes and descending. This update replaces those four cohorts
@@ -498,3 +498,25 @@ old phase schedule through that wave and activates parallel alignment
 only at the next LOAD. Never delete or reset checkpoints. All 57 route
 plans were checked for same-height intersections; actual server speed
 depends on chunk loading, wireless latency and Turtle movement time.
+
+
+### Automatic depot position correction (latest)
+
+At the next safe parked LOAD boundary and before departure after loading,
+the host automatically verifies each of the 64 workers' actual GPS
+position against its existing assigned park. Correct workers wait at
+their parks; a misplaced worker receives an exclusive correction lease,
+uses the clear depot airspace above the loading lanes, and confirms
+arrival. The host remains running and resumes normal loading or departure
+without another START. No checkpoints, cargo, recipes, park assignments,
+or construction progress are reset. The audit and correction lease survive
+restarts. An unexpected GPS fix is checked twice before movement. Keep
+the depot and GPS hosts loaded and routes clear; the worker never digs.
+If an assigned park is occupied or GPS cannot be confirmed, the group
+waits rather than risking a collision. Pause prevents movement as usual.
+The automatic audit begins at the next safe boundary, not during an
+already-committed flight, build or material transfer. Existing dock routes
+also recover from an incorrect dock column via the assigned approach lane.
+
+Update the host and all workers with the normal wireless `updateworkers`
+command. The Pocket remote does not need updating.
