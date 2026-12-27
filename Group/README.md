@@ -200,3 +200,30 @@ A helper with no remaining blocks stays safely at its depot park. The pure
 block-placement workload is better balanced across twenty-five workers, but
 physical movement limits and serial loading at the shared chest mean actual
 server speed will not necessarily triple.
+
+## Automatic GPS parking for new workers
+
+Only new, unregistered workers can change placement during the initial paused
+expansion LOAD. Run `luna_group_worker setup 6945 NEW` from within the same
+loaded depot chunk, after refueling and emptying the inventory.
+
+If a new worker is already standing on a different valid new park, the host
+automatically swaps the unclaimed ID assignments. It does not move that
+worker or disturb the old eight. Previously configured parks are locked.
+
+If a new worker is physically off-grid, it waits until every other
+unregistered new worker has reported its GPS position. Start NEW setup on
+the remaining new workers; an accurate park can be claimed immediately.
+The host reserves an unoccupied park and grants one exclusive setup-movement
+lease at a time. The worker ascends to its own safe flight lane, verifies GPS
+and heading, flies above its reserved park and descends. It never digs.
+Ensure that the depot columns and flight lanes are unobstructed, and keep
+unregistered spare Turtles outside the reserved depot spaces. A blocked move
+stops safely; rerun NEW setup after clearing the obstruction. The assigned
+park and relocation lease survive a server restart. No construction can
+start until setup has actually completed and every registered worker is ready.
+
+For an already-running expanded host, install the latest host program while
+paused. New Turtles must use the latest worker file for this automatic setup;
+existing configured workers keep their checkpoints and positions. The pocket
+program does not require another update.

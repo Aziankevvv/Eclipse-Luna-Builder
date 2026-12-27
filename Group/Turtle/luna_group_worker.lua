@@ -655,13 +655,71 @@ local function locate()
 end
 local function eq(p,q)return p and q and p.x==q.x and p.y==q.y and p.z==q.z end
 local function fuel()local v=turtle.getFuelLevel();return v=="unlimited"and math.huge or v end
+-- Setup-only navigation. The host grants one durable move lease at a time,
+-- within the loaded depot chunk; never dig or move another worker.
+local function moveToNewPark(cfg)
+ local p=locate();local target=cfg.park;local flightY=cfg.origin.y+66+cfg.index
+ assert(cfg.newWorker and cfg.index>=9 and flightY<=255,"Invalid setup relocation")
+ local required=math.abs(p.y-flightY)+math.abs(target.y-flightY)+math.abs(p.x-target.x)+math.abs(p.z-target.z)+20
+ assert(fuel()>=required,"Refuel before automatic parking")
+ local function verify()local v=locate();assert(eq(p,v),"GPS changed unexpectedly during parking")end
+ local function vertical(y)
+  while p.y<y do assert(turtle.up(),"Automatic park blocked above "..C.pos(p));p.y=p.y+1 end
+  while p.y>y do assert(turtle.down(),"Automatic park blocked below "..C.pos(p));p.y=p.y-1 end
+ end
+ vertical(flightY);verify()
+ local dirs={{1,0},{0,1},{-1,0},{0,-1}};local direction
+ for i=1,4 do
+  if turtle.forward()then
+   local q=locate();for k,d in ipairs(dirs)do if q.x-p.x==d[1]and q.z-p.z==d[2]and q.y==p.y then direction=k end end
+   assert(direction,"Automatic park heading check failed")
+   assert(turtle.back(),"Automatic park calibration blocked");verify();break
+  end
+  assert(turtle.turnRight(),"Automatic park turn failed")
+ end
+ assert(direction,"No clear direction for automatic parking")
+ local function face(d)while direction~=d do assert(turtle.turnRight(),"Automatic park turn failed");direction=direction%4+1 end end
+ if p.x~=target.x then local d=p.x<target.x and 1 or 3;face(d);while p.x~=target.x do assert(turtle.forward(),"Automatic park blocked at "..C.pos(p));p.x=p.x+dirs[d][1]end;verify()end
+ if p.z~=target.z then local d=p.z<target.z and 2 or 4;face(d);while p.z~=target.z do assert(turtle.forward(),"Automatic park blocked at "..C.pos(p));p.z=p.z+dirs[d][2]end;verify()end
+ vertical(target.y);verify();assert(eq(p,target),"Automatic park GPS mismatch");return p
+end
 if cmd=="setup"then
  assert(not S,"Group already configured; preserve checkpoints")
  local host=C.integer(A[2]);assert(host and host>=0,"Usage: luna_group_worker setup HOST_ID")
- local cfg
- for i=1,5 do rednet.send(host,{kind="config"},C.proto);local id,m=rednet.receive(C.proto,4);if id==host and type(m)=="table"and m.kind=="config_reply"then cfg=m;break end end
- assert(cfg,"Group host not responding")
- local pos=locate();assert(eq(pos,cfg.park),"Move Turtle to park "..C.pos(cfg.park))
+ local cfg;local new=A[3]=="NEW";local pos=locate()
+ if new then for i=1,16 do assert(turtle.getItemCount(i)==0,"Refuel and empty inventory before NEW setup")end end
+ local failures=0;local lastInfo
+ repeat
+  if new then pos=locate()end
+  rednet.send(host,{kind="config",newSetup=new,pos=new and pos or nil},C.proto)
+  local id,m=rednet.receive(C.proto,4)
+  if id==host and type(m)=="table"and m.kind=="config_reply"then
+   if m.status=="ERROR"then error(m.detail or"Setup failed",0)
+   elseif m.status=="WAIT"then
+    if m.detail~=lastInfo then print(m.detail);lastInfo=m.detail end
+    failures=0;sleep(2)
+   else cfg=m end
+  else failures=failures+1 end
+  assert(failures<5,"Group host not responding")
+ until cfg
+ if cfg.newWorker and new then
+  if not eq(pos,cfg.park)then
+   assert(cfg.move,"Host did not grant automatic parking lease")
+   print("Moving to free park "..C.pos(cfg.park));pos=moveToNewPark(cfg)
+  end
+  if cfg.move then
+   local confirmed=false
+   for i=1,10 do
+    rednet.send(host,{kind="setup_arrived",pos=pos},C.proto)
+    local id,m=rednet.receive(C.proto,4)
+    if id==host and type(m)=="table"and m.kind=="setup_arrived_reply"then
+     assert(m.status=="OK",m.detail or"Arrival not accepted");confirmed=true;break
+    end
+   end
+   assert(confirmed,"Host did not confirm arrival; rerun NEW setup")
+  end
+ end
+ assert(eq(pos,cfg.park),"Move Turtle to park "..C.pos(cfg.park))
  assert(cfg.prefix==G.prefix and cfg.origin.x%16==G.modX and cfg.origin.z%16==G.modZ,"Wrong blueprint origin")
  local oldDone
  if cfg.newWorker then

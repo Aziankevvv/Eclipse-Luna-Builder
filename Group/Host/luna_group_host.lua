@@ -947,15 +947,91 @@ local function launchReady(idx,p)
  end
  return true
 end
+-- New-worker placement is restricted to the initial, paused expansion.
+-- A correctly occupied park claims its actual ID; a misplaced worker waits
+-- until the host knows the other new positions before taking a free park.
+local function newSetup(id,idx,m)
+ assert(S.expandFrom and S.job==S.expandFrom and S.step==1 and not S.active and not S.lease,"New worker setup only at paused expansion LOAD")
+ assert(not S.ready[id],"Worker already registered; preserve its state")
+ assert(m.newSetup==true and type(m.pos)=="table","Update this NEW worker for automatic GPS setup")
+ local pos=m.pos;local a=S.parks[1]
+ assert(C.integer(pos.x)and C.integer(pos.y)and C.integer(pos.z)and pos.y>=0 and pos.y<=255,"Invalid GPS position")
+ assert(math.floor(pos.x/16)==math.floor(a.x/16)and math.floor(pos.z/16)==math.floor(a.z/16),"Move new Turtle into the depot chunk first")
+ S.setupSeen=S.setupSeen or {};S.setupClaims=S.setupClaims or {};S.setupArrived=S.setupArrived or {}
+ if not samePos(S.setupSeen[id],pos)then S.setupSeen[id]={x=pos.x,y=pos.y,z=pos.z};persist()end
+ local function free(slot)
+  local other=S.ids[slot]
+  return other==id or (S.ready[other]==nil and not S.setupClaims[other])
+ end
+ local function claim(slot)
+  assert(free(slot),"Park already claimed")
+  if slot~=idx then S.ids[idx],S.ids[slot]=S.ids[slot],S.ids[idx];idx=slot end
+  S.setupClaims[id]=true;persist()
+ end
+ -- A claim already granted survives retries and server restarts.
+ if S.setupClaims[id]then
+  if samePos(pos,S.parks[idx])then return idx,S.setupLease==id end
+  if S.setupLease~=id then
+   assert(not S.setupArrived[id],"Already assigned worker was moved after setup")
+   if S.setupLease then return nil,"Waiting for other relocating worker"end
+   S.setupLease=id;persist()
+  end
+  return idx,true
+ end
+ for slot=9,#S.ids do
+  if samePos(pos,S.parks[slot])then
+   assert(free(slot),"This park belongs to a configured new worker")
+   claim(slot);S.setupArrived[id]=true;persist();return idx,false
+  end
+ end
+ -- If a Turtle is genuinely off-grid, do not fly toward a park until
+ -- every unconfigured peer has reported its GPS or is already registered.
+ local missing=0;for i=9,#S.ids do local peer=S.ids[i]
+  if S.ready[peer]==nil and not S.setupSeen[peer]then missing=missing+1 end
+ end
+ if missing>0 then return nil,"Waiting for "..missing.." other NEW setup positions"end
+ if S.setupLease then return nil,"Waiting for other relocating worker"end
+ local best,dist
+ for slot=9,#S.ids do if free(slot)then
+  local q=S.parks[slot];local occupied=false
+  for peer,p in pairs(S.setupSeen)do if peer~=id and samePos(p,q)then occupied=true;break end end
+  if not occupied then
+   local d=math.abs(pos.x-q.x)+math.abs(pos.z-q.z)+math.abs(pos.y-q.y)
+   if not dist or d<dist then best,dist=slot,d end
+  end
+ end end
+ assert(best,"No unoccupied new-worker park; check physical positions")
+ claim(best);S.setupLease=id;persist();return idx,true
+end
 local function onMessage(id,m)
  local idx=indexOf(id);if not idx or type(m)~="table"then return end
  if m.kind=="config"then
-  reply(id,{kind="config_reply",index=idx,origin=S.origin,dock=S.dock,park=S.parks[idx],prefix=S.prefix,newWorker=idx>8,expandFrom=S.expandFrom,balanceFrom=S.balanceFrom,fleetSize=#S.ids});return
+  local move=false
+  if idx>8 then
+   local assigned,reason=newSetup(id,idx,m)
+   if not assigned then reply(id,{kind="config_reply",status="WAIT",detail=reason});return end
+   idx=assigned;move=reason
+  end
+  reply(id,{kind="config_reply",status="OK",index=idx,origin=S.origin,dock=S.dock,park=S.parks[idx],prefix=S.prefix,newWorker=idx>8,expandFrom=S.expandFrom,balanceFrom=S.balanceFrom,fleetSize=#S.ids,move=move});return
+ elseif m.kind=="setup_arrived"then
+  assert(idx>8 and S.setupClaims and S.setupClaims[id]and samePos(m.pos,S.parks[idx]),"Invalid setup arrival")
+  assert(S.setupLease==id or S.setupArrived and S.setupArrived[id],"No relocation lease")
+  S.setupArrived=S.setupArrived or {};S.setupArrived[id]=true
+  S.setupSeen[id]={x=m.pos.x,y=m.pos.y,z=m.pos.z}
+  if S.setupLease==id then S.setupLease=nil end
+  persist();reply(id,{kind="setup_arrived_reply",status="OK"});return
  elseif m.kind=="ready"then
   local n=C.integer(m.oldDone);local expected=S.parks[idx]
   local parkOK=samePos(m.park,expected)or(S.relocating and m.park and m.park.x==expected.x and m.park.z==expected.z and m.park.y==S.relocating.y)
   assert(n and n>=0 and n<=(maxima[idx]or 0)and parkOK,"Invalid migration checkpoint")
-  if S.ready[id]==nil then assert(not S.active,"Migration is already running");S.ready[id]=n;persist()
+  if S.ready[id]==nil then
+   assert(not S.active,"Migration is already running")
+   if idx>8 then
+    assert(S.setupLease~=id,"Relocation not confirmed")
+    S.setupClaims=S.setupClaims or {};S.setupClaims[id]=true
+    S.setupSeen=S.setupSeen or {};S.setupSeen[id]={x=expected.x,y=expected.y,z=expected.z}
+   end
+   S.ready[id]=n;persist()
   else assert(S.ready[id]==n,"Original progress changed")end
   lastSeen[id]=os.clock();reply(id,{kind="ready_reply",status="OK"});return
  elseif m.kind=="status"then
@@ -1043,7 +1119,7 @@ local function handle(id,m)
  if not indexOf(id)or type(m)~="table"then return end
  local ok,err=pcall(onMessage,id,m)
  if not ok then
-  local kind=({ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  local kind=({config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
   if kind then local msg=tostring(err);local retry=msg:find("Cannot list "..S.pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end
@@ -1051,12 +1127,12 @@ end
 local function command(action)
  local accepted=true
  if action=="start"then
-  if not S.complete and allReady()then S.active=true;S.waitingRegion=nil;S.autoAlignPending=nil
+  if not S.complete and allReady()and not S.setupLease then S.active=true;S.waitingRegion=nil;S.autoAlignPending=nil
   else accepted=false end
  elseif action=="pause"then S.active=false;S.autoAlignPending=nil
  elseif action=="depot"then
   if S.complete then S.depotRequested=nil;S.active=false
-  elseif not allReady()then accepted=false
+  elseif not allReady()or S.setupLease then accepted=false
   else
    S.depotRequested=true
    -- Do not skip the operator's 9/12-chunk loading gate.
