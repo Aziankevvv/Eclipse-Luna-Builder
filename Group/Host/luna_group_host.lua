@@ -397,7 +397,42 @@ end
 function G.strip(origin,job,i)
  local r=G.region(origin,job);return r.x+(i-1)*6,r.x+i*6-1,r.z,r.z+47
 end
-function G.steps(origin,parks,job)
+-- Four-wide cruise formation. Every row occupies its own altitude;
+-- individual flight lanes are reserved for all horizontal re-forming.
+function G.rowPosition(origin,phase,i)
+ local row=math.floor((i-1)/4)
+ local across=2*((i-1)%4)-3
+ local along=(12-4*row)*phase.dir
+ if phase.axis=="x"then return phase.cx+along,origin.y+65+row,phase.cz+across end
+ return phase.cx+across,origin.y+65+row,phase.cz+along
+end
+local function rowSteps(origin,parks,job)
+ local a={x=parks[1].x+6,z=parks[1].z+5}
+ local r=G.region(origin,job);local b={x=r.x+24,z=r.z+24}
+ local s={{kind="LOAD"},{kind="UP"}}
+ local function travel(from,to)
+  local x,z=from.x,from.z
+  for _,axis in ipairs({"x","z"})do
+   local goal=to[axis];local n=axis=="x"and x or z
+   if goal~=n then
+    local dir=goal>n and 1 or -1
+    local function phase(kind)s[#s+1]={kind=kind,cx=x,cz=z,axis=axis,dir=dir}end
+    phase("ROW_FORM");phase("ROW_HEIGHT")
+    while n~=goal do
+     n=n+dir*math.min(8,math.abs(goal-n));if axis=="x"then x=n else z=n end
+     phase("ROW_MOVE")
+    end
+    phase("ROW_LANES")
+   end
+  end
+ end
+ travel(a,b)
+ s[#s+1]={kind="ALIGN"};s[#s+1]={kind="DOWN"};s[#s+1]={kind="BUILD"};s[#s+1]={kind="UPBACK"}
+ travel(b,a)
+ s[#s+1]={kind="PARK_ALIGN"};s[#s+1]={kind="PARK"};return s
+end
+function G.steps(origin,parks,job,rowsFrom)
+ if rowsFrom and job>=rowsFrom and #parks==25 then return rowSteps(origin,parks,job)end
  local a=parks[1];local b=G.formation(origin,job,1)
  local path={{dx=0,dz=0}};local dx,dz=0,0
  local function sign(v)return v<0 and -1 or 1 end
@@ -795,6 +830,7 @@ if cmd=="expand"then
   assert(math.floor(parks[i].x/16)==math.floor(a.x/16)and math.floor(parks[i].z/16)==math.floor(a.z/16),"New parks must remain in loaded depot chunk")
  end
  S.expandFrom=S.job;S.autoAlign=true
+ if total==25 then S.rowsFrom=S.job end
  for i=1,added do S.ids[#S.ids+1]=ids[i];S.parks[#S.parks+1]=parks[i]end
  S.controlRev=(S.controlRev or 0)+1
  C.save(base,S);C.save(base,S)
@@ -860,6 +896,9 @@ local function persist()C.save(base,S);C.save(base,S)end
 if S.balanceFrom==nil then S.balanceFrom=S.job+1;persist()end
 if S.controlRev==nil then S.controlRev=0;persist()end
 if S.autoAlign==nil then S.autoAlign=true;persist()end
+-- Do not change the meaning of an already committed phase serial.
+-- Existing expanded groups start the new path at their next full wave.
+if #S.ids==25 and not S.rowsFrom then S.rowsFrom=S.job+1;persist()end
 local function bumpControl()S.controlRev=S.controlRev+1 end
 local function reply(id,m)
  m.controlRev=S.controlRev;m.running=S.active and not S.complete or false
@@ -879,7 +918,7 @@ local stepsCache,stepsJob
 local function step()
  if S.relocating then return {kind="RELOCATE",parkY=S.relocating.y}end
  if S.job>#G.jobs then return {kind="CLEANUP"}end
- if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job);stepsJob=S.job end
+ if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,S.rowsFrom);stepsJob=S.job end
  return stepsCache[S.step]
 end
 local function advance()
@@ -921,6 +960,18 @@ local function samePos(a,b)return a and b and a.x==b.x and a.y==b.y and a.z==b.z
 local maxima={17160,16976,16926,16297,17479,16502,16844,16538}
 local function launchReady(idx,p)
  if #S.ids<16 or not S.expandFrom or S.job<S.expandFrom then return true end
+ if S.rowsFrom and S.job>=S.rowsFrom and #S.ids==25 then
+  -- Ascend in groups of four. Cruise rows have independent altitude
+  -- bands, so no following row can collide with its leader.
+  if p.kind~="UP"then return true end
+  local row=math.floor((idx-1)/4)
+  if row==0 then return true end
+  for i=(row-1)*4+1,row*4 do
+   local id=S.ids[i];local r=S.reports[id]
+   if not S.acks[id]and(not r or not r.pos or r.serial~=S.serial or not lastSeen[id]or os.clock()-lastSeen[id]>10 or r.pos.y<S.parks[i].y+4)then return false end
+  end
+  return true
+ end
  local previous=stepsCache and stepsCache[S.step-1]
  local initialMove=p.kind=="MOVE"and previous and(previous.kind=="UP"or previous.kind=="ALIGNBACK")
  if p.kind~="UP"and not initialMove then return true end
@@ -1048,6 +1099,9 @@ local function onMessage(id,m)
   if not S.active or not allReady()then reply(id,{kind="poll_reply",status="WAIT",detail="Awaiting all workers / start"});return end
   local p=step()
   if not launchReady(idx,p)then reply(id,{kind="poll_reply",status="WAIT",detail="Waiting for front bank: 4-block spacing"});return end
+  if S.rowsFrom and S.job>=S.rowsFrom and m.rowCap~=1 then
+   reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for four-wide flight"});return
+  end
   if S.expandFrom and m.fleetCap~=25 then
    reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for expanded fleet"});return
   end
@@ -1061,7 +1115,7 @@ local function onMessage(id,m)
    reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before balanced wave"});return
   end
   if p.kind=="RELOCATE"and m.parkCap~=2 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before relocating parks"});return end
-  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,fleetSize=#S.ids});return
+  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,fleetSize=#S.ids});return
  end
  local serial=C.integer(m.serial);assert(serial and serial>=1,"Invalid phase serial")
  if m.kind=="ack"then

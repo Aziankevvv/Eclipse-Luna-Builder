@@ -180,13 +180,19 @@ the fleet does not deliberately fly farther just to fill that limit.
 
 ### Formation and automatic alignment
 
-Three eight-worker banks and one reserve worker occupy compact depot positions,
-with one empty block between neighboring Turtles. Each trailing bank starts
-only after every worker of its preceding bank has moved at least four blocks
-or completed the phase. The initial horizontal movement to and from the work
-region uses a similar live position gate. Later eight-block convoy barriers
-maintain the formation; the banks are offset by four blocks, and individual
-flight altitudes remain separate (up to Y251 with the example origin).
+The 25-worker convoy flies in seven rows: six rows of four Turtles and
+one final Turtle. Rows are spaced four blocks apart along the direction of
+travel, with one empty block between members of a row. Each row has its own
+cruise altitude (Y225–231 with the example origin). The workers regroup using
+their original individual flight lanes before each axis change and before
+construction. All movement remains synchronized at waypoints. Existing
+parking locations and work rectangles are unchanged.
+
+When upgrading an already expanded fleet, the current wave retains its
+original phase schedule. The four-wide formation takes effect from the
+next wave, without resetting any checkpoint. An uncertain GPS fix is retried
+after two seconds; the worker does not move on an unreliable fix. If the
+error persists, check the GPS network geometry and loaded chunks.
 
 Automatic ALIGN is enabled by default for the expanded fleet. At the arrival
 barrier, the host waits until all workers have reported recently for two

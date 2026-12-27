@@ -243,7 +243,42 @@ end
 function G.strip(origin,job,i)
  local r=G.region(origin,job);return r.x+(i-1)*6,r.x+i*6-1,r.z,r.z+47
 end
-function G.steps(origin,parks,job)
+-- Four-wide cruise formation. Every row occupies its own altitude;
+-- individual flight lanes are reserved for all horizontal re-forming.
+function G.rowPosition(origin,phase,i)
+ local row=math.floor((i-1)/4)
+ local across=2*((i-1)%4)-3
+ local along=(12-4*row)*phase.dir
+ if phase.axis=="x"then return phase.cx+along,origin.y+65+row,phase.cz+across end
+ return phase.cx+across,origin.y+65+row,phase.cz+along
+end
+local function rowSteps(origin,parks,job)
+ local a={x=parks[1].x+6,z=parks[1].z+5}
+ local r=G.region(origin,job);local b={x=r.x+24,z=r.z+24}
+ local s={{kind="LOAD"},{kind="UP"}}
+ local function travel(from,to)
+  local x,z=from.x,from.z
+  for _,axis in ipairs({"x","z"})do
+   local goal=to[axis];local n=axis=="x"and x or z
+   if goal~=n then
+    local dir=goal>n and 1 or -1
+    local function phase(kind)s[#s+1]={kind=kind,cx=x,cz=z,axis=axis,dir=dir}end
+    phase("ROW_FORM");phase("ROW_HEIGHT")
+    while n~=goal do
+     n=n+dir*math.min(8,math.abs(goal-n));if axis=="x"then x=n else z=n end
+     phase("ROW_MOVE")
+    end
+    phase("ROW_LANES")
+   end
+  end
+ end
+ travel(a,b)
+ s[#s+1]={kind="ALIGN"};s[#s+1]={kind="DOWN"};s[#s+1]={kind="BUILD"};s[#s+1]={kind="UPBACK"}
+ travel(b,a)
+ s[#s+1]={kind="PARK_ALIGN"};s[#s+1]={kind="PARK"};return s
+end
+function G.steps(origin,parks,job,rowsFrom)
+ if rowsFrom and job>=rowsFrom and #parks==25 then return rowSteps(origin,parks,job)end
  local a=parks[1];local b=G.formation(origin,job,1)
  local path={{dx=0,dz=0}};local dx,dz=0,0
  local function sign(v)return v<0 and -1 or 1 end
@@ -954,6 +989,8 @@ local function cost(job)
  local q=jobs[job];if not q then return n end
  local form=G.formation(O,job,S.index)
  n=n+2*(math.abs(form.x-park.x)+math.abs(form.z-park.z)+math.abs(flight-park.y))+4*(48+64)
+ -- Extra reserve covers rotation into rows and altitude changes.
+ if S.rowsFrom and job>=S.rowsFrom then n=n+800 end
  local last
  for i=1,q.n do local x,y,z=block(q,i);if last then
   local mode=G.routeMode(O,job,S.balanceFrom,last.x,last.z,x,z)
@@ -1010,6 +1047,18 @@ local function doPhase(p)
   vertical(y);checkGPS();park.y=y;dockFlight=math.min(O.y+66,math.max(D.y,park.y)+2)
   save("RELOCATED","New park Y"..y,true)
  elseif kind=="UP"or kind=="UPBACK"then vertical(flight);checkGPS()
+ elseif kind=="ROW_FORM"then
+  local x,_,z=G.rowPosition(O,p,S.index);assert(P.y==flight,"Wrong formation lane");horiz(x,z);checkGPS()
+ elseif kind=="ROW_HEIGHT"then
+  local x,y,z=G.rowPosition(O,p,S.index);assert(P.x==x and P.z==z,"Not above row slot");vertical(y);checkGPS()
+ elseif kind=="ROW_MOVE"then
+  local x,y,z=G.rowPosition(O,p,S.index);assert(P.y==y,"Wrong row altitude")
+  if p.axis=="x"then assert(P.z==z,"Wrong row column")else assert(P.x==x,"Wrong row column")end
+  horiz(x,z);checkGPS()
+ elseif kind=="ROW_LANES"then
+  local x,_,z=G.rowPosition(O,p,S.index);assert(P.x==x and P.z==z,"Not above row slot");vertical(flight);checkGPS()
+ elseif kind=="PARK_ALIGN"then
+  assert(P.y==flight,"Wrong return lane");horiz(park.x,park.z);checkGPS()
  elseif kind=="MOVE"then
   assert(P.y==flight,"Wrong formation altitude")
   horiz(park.x+p.dx,park.z+p.dz);checkGPS()
@@ -1088,7 +1137,7 @@ local function transientFailure(err)
  local s=tostring(err)
  -- Only idempotent navigation/connection failures. Never automatically
  -- retry material mismatches, uncertain placements or invalid checkpoints.
- return s:find("Movement blocked at ",1,true)or s:find("GPS unavailable:",1,true)
+ return s:find("Movement blocked at ",1,true)or s:find("GPS unavailable:",1,true)or s:find("Uncertain GPS",1,true)
   or s:find("No clear direction for GPS calibration",1,true)
   or s:find("Shared chest offline",1,true)
   or s:find("Shared chest unavailable",1,true)
@@ -1109,7 +1158,7 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=25},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=25,rowCap=1},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="GO"and not pauseRequested and blocked and retryAt and os.clock()>=retryAt then
@@ -1117,6 +1166,10 @@ local function loop()
    end
    if poll and poll.status=="GO"and not pauseRequested and not blocked then
     local worked,err=pcall(function()
+     if poll.rowsFrom then
+      assert(not S.rowsFrom or S.rowsFrom==poll.rowsFrom,"Flight schedule changed; do not roll back host")
+      if not S.rowsFrom then S.rowsFrom=poll.rowsFrom;save("READY","Four-wide flight schedule saved",true)end
+     end
      local from=poll.balanceFrom
      assert(not S.balanceFrom or S.balanceFrom==from,"Work allocation changed; do not roll back host")
      if from and not S.balanceFrom then
