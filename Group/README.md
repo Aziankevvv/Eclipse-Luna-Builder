@@ -461,3 +461,15 @@ the automatic alignment gate verifies worker communication, not chunk
 loading. Do not delete checkpoints or downgrade the allocation after
 expanding. Benchmark actual speed on your server: sixteen leases can
 overlap physical loading, but the host still serializes wired transfers.
+
+### Expanded setup area (64-worker fleet)
+
+New workers can initially be positioned anywhere in the 5×5 chunk window
+centered on the original park chunk (here X132–136, Z385–389).
+The actual relocation route and the two final parking chunks must be loaded.
+This changes only setup acceptance: the existing 64 parks, 16 docks, and
+construction bounds remain unchanged. After the host-only update, rerun the
+one-command installer on each NEW worker whose setup was previously rejected.
+Leave waiting workers running until all unconfigured workers have reported.
+The host assigns one relocation lease at a time; it does not dig obstacles.
+Already configured workers need no changes.

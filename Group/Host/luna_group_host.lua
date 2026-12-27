@@ -1328,8 +1328,16 @@ local function newSetup(id,idx,m)
  assert(m.newSetup==true and type(m.pos)=="table","Update this NEW worker for automatic GPS setup")
  local pos=m.pos;local a=S.parks[1]
  assert(C.integer(pos.x)and C.integer(pos.y)and C.integer(pos.z)and pos.y>=0 and pos.y<=255,"Invalid GPS position")
- local cx=math.floor(pos.x/16);local ax=math.floor(a.x/16)
- assert((cx==ax or S.expand64From and cx==ax-1)and math.floor(pos.z/16)==math.floor(a.z/16),"Move new Turtle into the loaded depot chunks first")
+ local cx,cz=math.floor(pos.x/16),math.floor(pos.z/16)
+ local ax,az=math.floor(a.x/16),math.floor(a.z/16)
+ -- Only setup relocation may use the surrounding 5x5 chunk window.
+ -- The operator must keep the actual route loaded. Park positions,
+ -- single setup lease, travel heights, build allocation and docks are unchanged.
+ if S.expand64From then
+  assert(math.abs(cx-ax)<=2 and math.abs(cz-az)<=2,"New Turtle outside 5x5 depot setup area")
+ else
+  assert(cx==ax and cz==az,"Move new Turtle into the loaded depot chunks first")
+ end
  S.setupSeen=S.setupSeen or {};S.setupClaims=S.setupClaims or {};S.setupArrived=S.setupArrived or {}
  if not samePos(S.setupSeen[id],pos)then S.setupSeen[id]={x=pos.x,y=pos.y,z=pos.z};persist()end
  local function free(slot)
