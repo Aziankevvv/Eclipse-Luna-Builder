@@ -191,7 +191,9 @@ parking locations and work rectangles are unchanged.
 When upgrading an already expanded fleet, the current wave retains its
 original phase schedule. The four-wide formation takes effect from the
 next wave, without resetting any checkpoint. An uncertain GPS fix is retried
-after two seconds; the worker does not move on an unreliable fix. If the
+after one second; the worker does not move on an unreliable fix. A single GPS
+request can still wait up to five seconds for replies. Other transient
+movement/supply errors keep their two-second retry delay. If the
 error persists, check the GPS network geometry and loaded chunks.
 
 Automatic ALIGN is enabled by default for the expanded fleet. At the arrival

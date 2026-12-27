@@ -1133,14 +1133,18 @@ local function doUpdate(m)
  rednet.send(S.host,{kind="update_reply",nonce=m.nonce,status=changed and"INSTALLED"or"ALREADY",hash=hash},C.proto)
  if changed then sleep(1);os.reboot()end
 end
-local function transientFailure(err)
+local function gpsFailure(err)
  local s=tostring(err)
- -- Only idempotent navigation/connection failures. Never automatically
- -- retry material mismatches, uncertain placements or invalid checkpoints.
- return s:find("Movement blocked at ",1,true)or s:find("GPS unavailable:",1,true)or s:find("Uncertain GPS",1,true)
+ return s:find("GPS unavailable:",1,true)or s:find("Uncertain GPS",1,true)
+end
+local function retryDelay(err)
+ local s=tostring(err)
+ if gpsFailure(s)then return 1 end
+ -- Other transient failures keep the existing two-second backoff.
+ if s:find("Movement blocked at ",1,true)
   or s:find("No clear direction for GPS calibration",1,true)
   or s:find("Shared chest offline",1,true)
-  or s:find("Shared chest unavailable",1,true)
+  or s:find("Shared chest unavailable",1,true)then return 2 end
 end
 local function loop()
  local blocked=false;local retryAt=nil
@@ -1199,10 +1203,14 @@ local function loop()
     end)
     if not worked then
      local interrupted=tostring(err)=="PAUSE_REQUEST"or pauseRequested
-     local found,actual=pcall(locate);if found then P=actual end;heading=nil
+     -- On an unreliable GPS result, do not immediately issue a duplicate
+     -- locate (which could block another five seconds). The next attempt
+     -- always recalibrates from a fresh, validated fix before movement.
+     if not gpsFailure(err)then local found,actual=pcall(locate);if found then P=actual end end;heading=nil
      blocked=not interrupted
-     retryAt=blocked and transientFailure(err)and(os.clock()+2)or nil
-     save(interrupted and"PAUSED"or"BLOCKED",(retryAt and"Retry in 2s: "or"")..tostring(err))
+     local delay=blocked and retryDelay(err)or nil
+     retryAt=delay and(os.clock()+delay)or nil
+     save(interrupted and"PAUSED"or"BLOCKED",(delay and("Retry in "..delay.."s: ")or"")..tostring(err))
      print(S.status..": "..tostring(S.detail))
     end
    else
