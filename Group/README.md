@@ -1,0 +1,46 @@
+# Eclipse Luna Group Convoy — 3×3 chunks
+
+Eight Turtles build one **48×48 block, nine-chunk region** at a time. This release migrates the eight-worker compact Fleet edition for the current blueprint and origin (X mod 16 = 6, Z mod 16 = 8, original SingleDock prefix 526). The 21 nonempty regions have 57 capacity-limited material waves. All eight workers remain members of the group, including those with no blocks in a particular wave.
+
+## 1. Prepare the existing fleet
+
+1. Pause the existing Fleet (P). Keep the luna_fleet_host_state.*, luna_fleet_worker_state.* and original SingleDock checkpoint files.
+2. Label any unlabelled Turtle before breaking/moving it. Stop the old programs completely using Ctrl+T. Gather all eight in their currently configured compact parks. Empty their inventories; previously loaded material is recalculated from available stock. Each Turtle needs enough starting fuel (one coal block is sufficient at these parks). Do not run the old fleet concurrently.
+3. Keep the existing GPS hosts and wired inventory network loaded. The old dock remains in place. Old fleet registrations, origin, stores and park coordinates are automatically imported. Old worker cursors are individually read and preserved; the new planner excludes their committed blocks.
+
+## 2. Install — reuse existing filenames and startup files (recommended)
+
+On host 6945, after stopping the old dashboard:
+
+    delete luna_fleet_host.lua
+    wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Host/luna_group_host.lua luna_fleet_host.lua
+    luna_fleet_host setup GATHERED
+    luna_fleet_host run
+
+On each of the eight parked Turtles, after stopping the old startup loop:
+
+    delete luna_fleet_worker.lua
+    wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Turtle/luna_group_worker.lua luna_fleet_worker.lua
+    luna_fleet_worker setup 6945 GATHERED
+    reboot
+
+Retaining the installed filenames allows the existing Fleet startup files to continue working. Alternatively install the programs under their new names and use the respective Group startup.lua files included in this folder. Never delete checkpoint files. If using the new program names, the corresponding setup/run commands use luna_group_host and luna_group_worker.
+
+Once all eight are READY, the dashboard displays the imported block count. Press S to start.
+
+## 3. Group operation
+
+- **LOAD:** one Turtle at a time uses the shared chest under a durable exclusive lease. It returns unused material, obtains the exact manifest for its upcoming wave and fuel, returns to its assigned park, and waits. The others cannot leave for the build until all eight have finished loading.
+- **UP/MOVE:** all ascend to different safe altitudes (Y227–234 for the example origin). The host synchronizes every eight horizontal blocks; no Turtle proceeds until all eight have reached the same formation waypoint. The player must follow the convoy or ensure the route is loaded.
+- **ARRIVAL GATE:** after the convoy reaches a new region, the host pauses before ALIGN and displays LOAD 9 CHUNKS / S. Load the nine displayed chunks, then press S. Within the same region, subsequent material waves do not stop at this gate again.
+- **ALIGN/DOWN/BUILD:** each Turtle aligns above its own disjoint six-block-wide strip of the 48×48 region, descends and works bottom-up. Previously committed blocks are excluded and any already matching block is accepted without replacing it. An unexpected block stops the worker instead of being dug.
+- **UPBACK/ALIGNBACK/MOVE/PARK:** all wait for the other workers before returning in formation to the compact parks, then the next wave begins.
+- **CLEANUP:** unused material is returned to the chest and each worker parks. The dashboard completes only after all eight are finished.
+
+The dock, storage network, all GPS hosts and the host computer must remain loaded even while the convoy is away. There is no automatic chunk-loading mechanism, and a single loaded chunk cannot sustain all nine build chunks or flight routes. Keep the height corridor clear. The region gate helps when relocating chunk loaders. At any point P pauses the group and S resumes. A disconnected worker blocks the next barrier, preserving group coherence rather than allowing individual Turtles to wander ahead.
+
+If an interrupted material pickup needs repair, pause the group and on the lease owner directly above the dock run luna_fleet_worker recover (or luna_group_worker recover if using the new filename). Do not clear the dock or the checkpoint files. The command returns its cargo, restores only the pending material manifest, and preserves its construction cursor.
+
+## Validation
+
+Local Lua tests cover strict legacy serialization, grouped loading, collision-checked formation movement, eight-block travel barriers, disjoint 3×3 construction strips, finite fuel, old per-sector checkpoint import, power loss during pickup/placement and the region-arrival confirmation gate. Live Tekkit SMP testing remains necessary.

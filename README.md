@@ -22,6 +22,10 @@ Use the [Single Chest edition](SingleDock/README.md) with one shared pickup, fue
 
 Use the [Fleet edition](Fleet/README.md) to migrate a docked SingleDock build to 2–8 construction Turtles with a shared Crystal Chest and preserved progress.
 
+## 3×3 chunk group upgrade
+
+Use the [Group Convoy edition](Group/README.md) to migrate the eight-worker Fleet to synchronized loading, travel and construction within a single nine-chunk region.
+
 ## Installation
 
 Use a **new dedicated host and Turtle**, not your existing storage/autocrafting computer. Ender modems are recommended for both. Four continuously loaded GPS hosts must already be configured in the same dimension. For GPS instructions, see [CC:Tweaked's GPS guide](https://tweaked.cc/guide/gps_setup.html).
