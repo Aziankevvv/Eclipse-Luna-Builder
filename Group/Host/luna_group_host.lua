@@ -51,7 +51,6 @@ function C.pos(p)
  return ("%d %d %d"):format(p.x,p.y,p.z)
 end
 return C
-
 end)()
 local U=(function()
 -- Byte-checked update from this project's fixed public release URL.
@@ -116,7 +115,6 @@ function U.install(C,data,hash,path)
  return true
 end
 return U
-
 end)()
 local M=(function()
 -- Only explicitly registered sources; exact vanilla item ID and damage.
@@ -271,7 +269,6 @@ function M.clearStage(cfg)
  end
 end
 return M
-
 end)()
 local F=(function()
 local F={}
@@ -323,7 +320,6 @@ function F.partition(B,n,index,prefix)
  return B
 end
 return F
-
 end)()
 local G=(function()
 local G={prefix=526,modX=6,modZ=8,jobs={
@@ -408,8 +404,146 @@ function G.steps(origin,parks,job)
  for n=#path-1,1,-1 do s[#s+1]={kind="MOVE",dx=path[n].dx,dz=path[n].dz}end
  s[#s+1]={kind="PARK"};return s
 end
-return G
 
+-- Helper rectangles: relative Xmin,Xmax,Zmin,Zmax,unfiltered count.
+G.balanced={
+ {{42,47,36,47,301},{36,41,41,47,186},{12,17,0,47,11},{18,23,0,47,151},{24,29,0,47,235},{30,35,0,47,308},{36,41,0,40,202},{42,47,0,35,319}},
+ {false,false,false,false,{42,47,35,41,140},{42,47,42,47,139},{42,47,29,34,132},{42,47,0,28,138}},
+ {{0,5,0,47,776},{6,11,0,47,740},{12,17,0,47,792},{18,23,0,47,704},{24,29,0,47,745},{30,35,0,47,752},{36,41,0,47,791},{42,47,0,47,715}},
+ {{0,5,0,47,467},{6,11,0,47,520},{12,17,0,47,605},{18,23,0,47,655},{24,29,0,47,550},{30,35,0,47,624},{36,41,0,47,499},{42,47,0,47,517}},
+ {false,false,{12,17,0,47,32},{18,23,0,47,38},{24,29,0,35,36},false,false,{24,29,36,47,34}},
+ {{0,5,0,36,344},{6,11,0,40,182},{12,17,0,47,285},{18,23,0,47,216},{24,29,0,47,96},{0,5,37,42,164},{6,11,41,47,174},{0,5,43,47,186}},
+ {{0,5,0,31,43},false,false,false,{0,5,37,41,51},{0,5,42,47,48},{0,5,32,34,28},{0,5,35,36,23}},
+ {{0,5,0,33,316},{6,11,0,40,309},{12,17,0,47,247},{18,23,0,47,119},{24,29,0,47,14},{0,5,34,42,177},{6,11,41,47,280},{0,5,43,47,159}},
+ {{0,5,0,28,57},false,false,false,false,{0,2,37,47,56},{3,5,37,47,56},{0,5,29,36,50}},
+ {{0,5,0,47,74},{6,11,0,47,159},{12,17,0,47,238},{18,23,0,47,328},{24,29,0,47,488},{30,35,0,47,648},{36,41,0,47,655},{42,47,0,47,677}},
+ {false,false,false,false,{42,47,31,47,112},{42,47,21,30,61},{36,41,0,47,62},{42,47,0,20,56}},
+ {{0,5,0,47,548},{6,11,0,47,616},{12,17,0,47,700},{18,23,0,47,734},{24,29,0,47,807},{30,35,0,47,620},{36,41,0,47,565},{42,47,0,47,571}},
+ {{0,5,0,47,345},{6,11,0,47,583},{12,17,0,47,566},{18,23,0,47,647},{24,29,0,47,558},{30,35,0,47,507},{36,41,0,47,559},{42,47,0,47,146}},
+ {false,false,{12,17,0,47,239},{18,23,0,47,399},{24,29,0,47,543},{30,35,0,47,124},false,false},
+ {false,false,false,{18,20,0,47,46},{24,29,0,47,39},false,{21,23,0,42,21},{21,23,43,47,27}},
+ {{0,5,0,47,732},{6,11,0,47,650},{12,17,0,47,611},{18,23,0,47,418},{24,29,0,47,295},{30,35,0,47,213},{36,41,0,47,114},{42,47,0,47,206}},
+ {{0,2,0,27,27},{6,11,0,47,51},false,false,false,false,{0,5,28,47,47},{3,5,0,27,24}},
+ {{36,41,38,47,317},{42,47,34,47,315},{34,35,0,47,178},{18,23,0,47,34},{24,29,0,47,163},{30,33,0,47,183},{36,41,0,37,333},{42,47,0,33,317}},
+ {false,false,false,false,{42,47,36,47,155},{42,47,25,35,78},{36,41,0,47,9},{42,47,0,24,80}},
+ {{18,23,26,47,423},{6,11,0,47,751},{12,17,0,47,798},{18,23,0,25,421},{24,29,0,47,833},{30,35,0,47,696},{36,41,0,47,769},{42,47,0,47,769}},
+ {{33,35,0,47,368},{6,11,0,47,589},{12,17,0,47,580},{18,23,0,47,568},{24,29,0,47,648},{30,32,0,47,368},{36,41,0,47,586},{42,47,0,47,633}},
+ {{12,17,25,47,178},{18,23,24,47,147},{12,17,0,24,178},{18,23,0,23,141},{24,29,0,47,170},{30,35,0,47,81},{36,41,0,47,164},{42,47,0,47,254}},
+ {{0,5,0,47,882},{6,11,0,47,754},{12,17,0,47,675},{18,23,0,47,432},{24,29,0,47,432},{30,35,0,47,470},{36,41,0,47,741},{42,47,0,47,799}},
+ {{0,5,0,16,327},{6,11,0,47,585},{12,17,0,47,247},{0,5,17,47,327},{36,41,25,47,304},{42,47,17,47,295},{36,41,0,24,307},{42,47,0,16,296}},
+ {{0,5,0,47,251},{6,11,0,47,361},false,false,false,false,{36,41,0,47,729},{42,47,0,47,621}},
+ {false,false,false,false,{45,47,0,47,281},{36,41,24,47,207},{36,41,0,23,200},{42,44,0,47,284}},
+ {{0,5,0,47,839},{6,11,0,47,872},{12,17,0,47,761},{18,23,0,47,715},{24,29,0,47,829},{30,35,0,47,762},{36,41,0,47,867},{42,47,0,47,823}},
+ {{0,5,0,47,530},{6,11,0,47,695},{12,17,0,47,844},{18,23,0,47,773},{24,29,0,47,735},{30,35,0,47,719},{36,41,0,47,691},{42,47,0,47,413}},
+ {{0,5,0,47,479},{6,11,0,47,572},{12,17,0,47,376},{18,23,0,47,501},{24,29,0,47,375},{30,35,0,47,568},{36,41,0,47,594},{42,47,0,47,572}},
+ {{0,5,0,47,461},{6,11,0,47,193},false,false,false,false,{36,41,0,47,250},{42,47,0,47,533}},
+ {{0,5,0,47,793},{6,11,0,47,624},{12,17,0,47,432},{18,23,0,47,432},{24,29,0,47,432},{30,35,0,47,681},{36,41,0,47,798},{42,47,0,47,844}},
+ {{0,2,0,47,288},{6,11,0,47,553},{30,35,25,47,332},{3,5,0,47,294},{36,41,20,47,289},{30,35,0,24,324},{36,41,0,19,291},{42,47,0,47,568}},
+ {{0,2,0,47,285},{6,7,0,47,323},{8,11,0,47,311},{3,5,0,47,281},{36,41,25,47,178},{30,35,0,47,15},{36,41,0,24,178},{42,47,0,47,288}},
+ {{0,2,0,8,83},{6,11,0,47,3},{0,2,25,47,158},{3,5,0,11,82},{3,5,25,37,86},{3,5,12,24,86},{3,5,38,47,82},{0,2,9,24,84}},
+ {{0,5,0,20,1},{0,5,26,26,1},{0,5,23,23,1},{0,5,29,31,1},{0,5,32,47,2},{0,5,21,22,2},{0,5,24,25,2},{0,5,27,28,2}},
+ {{0,5,0,47,833},{6,11,0,47,695},{12,17,0,47,771},{18,23,0,47,769},{24,29,0,25,433},{30,35,0,47,760},{36,41,0,47,666},{24,29,26,47,449}},
+ {{0,5,0,47,581},{6,8,0,47,366},{12,17,0,47,584},{18,23,0,47,695},{24,29,0,47,654},{30,35,0,47,590},{36,41,0,47,136},{9,11,0,47,365}},
+ {{0,5,0,47,237},{6,11,0,47,87},{12,17,0,47,164},{18,23,0,47,192},{24,29,0,23,126},{30,35,0,24,157},{30,35,25,47,157},{24,29,24,47,125}},
+ {{0,5,0,5,170},{6,11,0,8,276},{12,17,0,47,318},{18,23,0,47,241},{24,29,0,47,79},{0,5,14,47,313},{6,11,9,47,309},{0,5,6,13,153}},
+ {{0,1,0,10,80},{6,11,0,47,73},false,false,false,false,{0,5,11,47,163},{2,5,0,10,87}},
+ {{0,5,0,47,70},{6,11,0,47,63},{12,17,0,47,190},{18,23,0,47,280},{24,29,0,47,408},{30,35,0,47,638},{36,41,0,47,657},{42,47,0,47,668}},
+ {{42,47,17,22,48},{42,47,30,32,38},{42,47,9,12,42},{42,47,23,29,45},{42,47,13,16,50},{42,47,33,47,47},{36,41,0,47,60},{42,47,0,8,84}},
+ {{0,5,0,47,535},{6,11,0,47,583},{12,17,0,47,704},{18,23,0,47,791},{24,29,0,47,762},{30,35,0,47,623},{36,41,0,47,540},{42,47,0,47,576}},
+ {{0,5,0,47,402},{6,11,0,47,562},{12,17,0,47,640},{18,23,0,47,593},{24,29,0,47,515},{30,35,0,47,494},{36,41,0,47,570},{42,47,0,47,214}},
+ {{21,23,0,47,274},{6,11,0,47,76},{12,17,0,47,198},{18,20,0,47,248},{24,26,0,47,250},{30,35,0,47,164},{36,41,0,47,37},{27,29,0,47,252}},
+ {false,false,false,{18,23,0,47,1},{24,26,0,8,49},false,{27,29,0,47,101},{24,26,9,47,53}},
+ {{0,5,0,47,671},{6,11,0,47,641},{12,17,0,47,560},{18,23,0,47,363},{24,29,0,47,247},{30,35,0,47,159},{36,41,0,47,20},{42,47,0,47,259}},
+ {{0,5,0,16,56},{6,11,0,47,60},false,false,false,false,{0,5,25,47,112},{0,5,17,24,56}},
+ {{36,41,11,47,363},{42,47,15,47,317},{34,35,0,47,200},{18,23,0,47,150},{24,29,0,47,258},{30,33,0,47,230},{36,41,0,10,347},{42,47,0,14,330}},
+ {{42,47,11,18,56},{42,47,4,7,53},{42,47,25,47,97},{45,47,0,3,61},{42,47,19,24,52},{42,47,8,10,46},{36,41,0,47,20},{42,44,0,3,55}},
+ {{42,47,14,47,317},{39,41,0,47,246},{12,17,0,47,62},{18,23,0,47,206},{24,29,0,47,283},{30,35,0,47,362},{36,38,0,47,236},{42,47,0,13,320}},
+ {false,false,false,false,{42,47,14,20,161},{42,47,6,13,144},{42,47,21,47,140},{42,47,0,5,158}},
+ {{0,5,0,47,801},{6,11,0,47,760},{12,17,0,47,821},{18,23,0,47,737},{24,29,0,47,789},{30,35,0,47,790},{36,41,0,47,783},{42,47,0,47,766}},
+ {{0,5,0,47,464},{6,11,0,47,553},{12,17,0,47,539},{18,23,0,47,589},{24,29,0,47,542},{30,35,0,47,644},{36,41,0,47,558},{42,47,0,47,486}},
+ {{0,5,0,47,49},{6,11,0,47,14},{12,17,0,47,121},{18,23,0,13,65},{24,29,0,47,86},{18,23,14,47,60},{36,41,0,47,18},{42,47,0,47,78}},
+ {{0,5,0,11,318},{6,11,0,6,222},{12,17,0,47,333},{18,23,0,47,264},{24,29,0,47,176},{30,35,0,47,10},{0,5,12,47,339},{6,11,7,47,230}},
+ {{0,5,0,4,32},{0,5,12,13,36},{0,5,17,19,30},{0,1,7,11,38},{0,5,14,16,38},{2,5,7,11,34},{0,5,20,47,35},{0,5,5,6,27}},
+}
+G.extra={
+ [2]={{src=3,worker=1,rect={12,14,32,39},dx=1,dz=0,n=141,rm={[3]=141}},{src=3,worker=2,rect={3,5,32,39},dx=1,dz=0,n=108,rm={[1]=108}},{src=3,worker=3,rect={3,5,16,23},dx=1,dz=0,n=103,rm={[1]=103}},{src=3,worker=4,rect={6,8,24,31},dx=1,dz=0,n=99,rm={[2]=99}},},
+ [5]={{src=12,worker=1,rect={0,2,0,7},dx=0,dz=1,n=161,rm={[1]=161}},{src=12,worker=2,rect={3,5,0,7},dx=0,dz=1,n=108,rm={[1]=108}},{src=12,worker=6,rect={9,11,8,15},dx=0,dz=1,n=105,rm={[2]=105}},{src=12,worker=7,rect={12,14,8,15},dx=0,dz=1,n=99,rm={[3]=99}},},
+ [7]={{src=10,worker=2,rect={12,14,0,7},dx=0,dz=1,n=112,rm={[3]=112}},{src=10,worker=3,rect={6,8,0,7},dx=0,dz=1,n=70,rm={[2]=70}},{src=10,worker=4,rect={0,2,0,7},dx=0,dz=1,n=34,rm={[1]=34}},},
+ [9]={{src=10,worker=2,rect={33,35,16,23},dx=-1,dz=0,n=134,rm={[6]=134}},{src=10,worker=3,rect={39,41,24,31},dx=-1,dz=0,n=121,rm={[7]=121}},{src=10,worker=4,rect={45,47,16,23},dx=-1,dz=0,n=110,rm={[8]=110}},{src=10,worker=5,rect={45,47,32,39},dx=-1,dz=0,n=110,rm={[8]=110}},},
+ [11]={{src=31,worker=1,rect={33,35,8,15},dx=0,dz=1,n=109,rm={[6]=109}},{src=31,worker=2,rect={36,38,8,15},dx=0,dz=1,n=72,rm={[7]=72}},{src=31,worker=3,rect={45,47,0,7},dx=0,dz=1,n=72,rm={[8]=72}},{src=31,worker=4,rect={42,44,8,15},dx=0,dz=1,n=71,rm={[8]=71}},},
+ [14]={{src=27,worker=1,rect={12,14,8,15},dx=0,dz=1,n=96,rm={[3]=96}},{src=27,worker=2,rect={33,35,8,15},dx=0,dz=1,n=83,rm={[6]=83}},{src=27,worker=7,rect={21,23,0,7},dx=0,dz=1,n=76,rm={[4]=76}},{src=27,worker=8,rect={24,26,0,7},dx=0,dz=1,n=75,rm={[5]=75}},},
+ [15]={{src=27,worker=1,rect={24,26,8,15},dx=0,dz=1,n=74,rm={[5]=74}},{src=27,worker=2,rect={21,23,8,15},dx=0,dz=1,n=72,rm={[4]=72}},{src=27,worker=3,rect={27,29,8,15},dx=0,dz=1,n=72,rm={[5]=72}},{src=27,worker=6,rect={18,20,0,7},dx=0,dz=1,n=71,rm={[4]=71}},},
+ [17]={{src=18,worker=3,rect={36,38,32,39},dx=-1,dz=0,n=153,rm={[1]=36,[7]=117}},{src=18,worker=4,rect={39,41,40,47},dx=-1,dz=0,n=129,rm={[1]=129}},{src=18,worker=5,rect={42,44,40,47},dx=-1,dz=0,n=96,rm={[2]=96}},{src=18,worker=6,rect={45,47,40,47},dx=-1,dz=0,n=94,rm={[2]=94}},},
+ [19]={{src=20,worker=1,rect={33,35,8,15},dx=0,dz=1,n=90,rm={[6]=90}},{src=20,worker=2,rect={36,38,8,15},dx=0,dz=1,n=78,rm={[7]=78}},{src=20,worker=3,rect={36,38,0,7},dx=0,dz=1,n=75,rm={[7]=75}},{src=20,worker=4,rect={39,41,0,7},dx=0,dz=1,n=72,rm={[7]=72}},},
+ [25]={{src=27,worker=3,rect={9,11,16,23},dx=1,dz=0,n=104,rm={[2]=104}},{src=27,worker=4,rect={12,14,32,39},dx=1,dz=0,n=96,rm={[3]=96}},{src=27,worker=5,rect={9,11,24,31},dx=1,dz=0,n=94,rm={[2]=94}},{src=27,worker=6,rect={6,8,24,31},dx=1,dz=0,n=84,rm={[2]=84}},},
+ [26]={{src=27,worker=1,rect={3,5,24,31},dx=1,dz=0,n=82,rm={[1]=82}},{src=27,worker=2,rect={12,14,40,47},dx=1,dz=0,n=81,rm={[3]=81}},{src=27,worker=3,rect={3,5,16,23},dx=1,dz=0,n=80,rm={[1]=80}},{src=27,worker=4,rect={9,11,32,39},dx=1,dz=0,n=79,rm={[2]=79}},},
+ [30]={{src=43,worker=3,rect={42,44,0,7},dx=0,dz=1,n=166,rm={[8]=166}},{src=43,worker=4,rect={3,5,0,7},dx=0,dz=1,n=127,rm={[1]=127}},{src=43,worker=5,rect={0,2,0,7},dx=0,dz=1,n=117,rm={[1]=117}},{src=43,worker=6,rect={39,41,0,7},dx=0,dz=1,n=112,rm={[7]=112}},},
+ [40]={{src=41,worker=3,rect={36,38,24,31},dx=-1,dz=0,n=137,rm={[7]=137}},{src=41,worker=4,rect={39,41,16,23},dx=-1,dz=0,n=117,rm={[7]=117}},{src=41,worker=5,rect={33,35,24,31},dx=-1,dz=0,n=110,rm={[6]=110}},{src=41,worker=6,rect={45,47,8,15},dx=-1,dz=0,n=107,rm={[8]=107}},},
+ [46]={{src=53,worker=1,rect={27,29,0,7},dx=0,dz=1,n=89,rm={[5]=89}},{src=53,worker=2,rect={21,23,0,7},dx=0,dz=1,n=87,rm={[4]=87}},{src=53,worker=3,rect={18,20,0,7},dx=0,dz=1,n=82,rm={[4]=82}},{src=53,worker=6,rect={24,26,0,7},dx=0,dz=1,n=82,rm={[5]=82}},},
+ [48]={{src=49,worker=3,rect={33,35,0,7},dx=-1,dz=0,n=199,rm={[3]=120,[6]=79}},{src=49,worker=4,rect={39,41,16,23},dx=-1,dz=0,n=147,rm={[1]=147}},{src=49,worker=5,rect={36,38,8,15},dx=-1,dz=0,n=146,rm={[1]=104,[7]=42}},{src=49,worker=6,rect={42,44,0,7},dx=-1,dz=0,n=97,rm={[8]=97}},},
+ [52]={{src=53,worker=1,rect={12,14,8,15},dx=1,dz=0,n=141,rm={[3]=141}},{src=53,worker=2,rect={3,5,8,15},dx=1,dz=0,n=108,rm={[1]=108}},{src=53,worker=3,rect={3,5,16,23},dx=1,dz=0,n=97,rm={[1]=97}},{src=53,worker=4,rect={6,8,16,23},dx=1,dz=0,n=97,rm={[2]=97}},},
+}
+
+G.bySource={}
+for job,entries in pairs(G.extra)do
+ for _,e in ipairs(entries)do e.dest=job;local t=G.bySource[e.src]or{};G.bySource[e.src]=t;t[#t+1]=e end
+end
+function G.area(origin,job,i,balanceFrom)
+ if not balanceFrom or job<balanceFrom then return G.strip(origin,job,i) end
+ local r=G.region(origin,job)
+ for _,e in ipairs(G.extra[job]or{})do if e.worker==i then
+  local a=e.rect;return r.x+a[1]+48*e.dx,r.x+a[2]+48*e.dx,r.z+a[3]+48*e.dz,r.z+a[4]+48*e.dz
+ end end
+ local a=G.balanced[job][i]
+ if not a then return nil end
+ return r.x+a[1],r.x+a[2],r.z+a[3],r.z+a[4]
+end
+function G.route(job,px,pz,balanceFrom)
+ if not balanceFrom or job<balanceFrom then return job,math.floor(px/6)+1 end
+ for _,e in ipairs(G.bySource[job]or{})do local a=e.rect
+  if e.dest>=balanceFrom and px>=a[1]and px<=a[2]and pz>=a[3]and pz<=a[4]then return e.dest,e.worker end
+ end
+ for i,a in ipairs(G.balanced[job]) do
+  if a and px>=a[1] and px<=a[2] and pz>=a[3] and pz<=a[4] then return job,i end
+ end
+ error("Unassigned blueprint coordinate")
+end
+function G.count(job,i,balanceFrom)
+ if not balanceFrom or job<balanceFrom then return G.jobs[job].counts[i] end
+ local a=G.balanced[job][i];local n=a and a[5]or 0
+ for _,e in ipairs(G.extra[job]or{})do if e.worker==i then n=n+e.n end end
+ for _,e in ipairs(G.bySource[job]or{})do if e.dest>=balanceFrom then n=n-(e.rm[i]or 0)end end
+ return n
+end
+-- Never route at build height through already built borrowed columns.
+-- Return X-first, Z-first or overhead detour; both endpoints must be
+-- unborrowed columns for source wave tasks.
+function G.routeMode(origin,job,balanceFrom,x,z,tx,tz)
+ if not balanceFrom then return 1 end
+ local entries=G.bySource[job];if not entries then return 1 end
+ local r=G.region(origin,job)
+ local function intersects(x0,z0,x1,z1)
+  for _,e in ipairs(entries)do if e.dest>=balanceFrom then
+   local a=e.rect
+   if math.max(x0,x1)>=r.x+a[1]and math.min(x0,x1)<=r.x+a[2]and math.max(z0,z1)>=r.z+a[3]and math.min(z0,z1)<=r.z+a[4]then return true end
+  end end
+  return false
+ end
+ if not intersects(x,z,tx,z)and not intersects(tx,z,tx,tz)then return 1 end
+ if not intersects(x,z,x,tz)and not intersects(x,tz,tx,tz)then return 2 end
+ return 3
+end
+function G.bounds(origin,job,balanceFrom)
+ local r=G.region(origin,job);local x,z=r.x/16,r.z/16
+ local x1,z1,x2,z2=x,z,x+2,z+2
+ local e=balanceFrom and job>=balanceFrom and G.extra[job]and G.extra[job][1]
+ if e then
+  if e.dx<0 then x1=x1-1 elseif e.dx>0 then x2=x2+1 end
+  if e.dz<0 then z1=z1-1 elseif e.dz>0 then z2=z2+1 end
+ end
+ return x1,z1,x2,z2,(x2-x1+1)*(z2-z1+1)
+end
+return G
 end)()
 local palette=(function()
 return {
@@ -430,7 +564,6 @@ return {
 {name="minecraft:concrete",meta=9,label="Cyan Concrete",count=691},
 {name="minecraft:stained_glass",meta=10,label="Purple Stained Glass",count=3792},
 }
-
 end)()
 palette[17]={name="minecraft:coal_block",meta=0,label="Block of Coal"}
 local A={...};local cmd=A[1]or"help";local base="luna_group_host_state"
@@ -441,7 +574,7 @@ local function help()
  print("luna_group_host positions | status | run")
  print("luna_group_host remote POCKET_ID | remote off")
  print("luna_group_host parkheight Y | updateworkers")
- print("S=start/resume, P=pause, 1-8=details, 0=automatic")
+ print("S=start/resume, P=pause, D=return to depot, 1-8=details")
 end
 if cmd=="help"then help();return end
 if cmd=="setup"then
@@ -453,7 +586,7 @@ if cmd=="setup"then
  assert(M.inventory(old.pickup,true),"Shared dock unavailable")
  local parks={};for i=1,8 do parks[i]=F.park(old.origin,8,i,old.parkBase)end
  S={seq=0,ids=old.ids,origin=old.origin,dock=old.dock,parks=parks,prefix=old.prefix,pickup=old.pickup,sources=old.sources,
- ready={},acks={},lastReleased={},reports={},progress={},job=1,step=1,serial=1,active=false,complete=false}
+ ready={},acks={},lastReleased={},reports={},progress={},job=1,step=1,serial=1,active=false,complete=false,balanceFrom=1}
  C.save(base,S);C.save(base,S)
  print("3x3 group configured; old fleet state preserved. Use positions.");return
 end
@@ -504,6 +637,9 @@ end
 assert(cmd=="run","Unknown command")
 C.modem()
 local function persist()C.save(base,S);C.save(base,S)end
+-- Keep the in-flight legacy wave and its manifests/cursors unchanged.
+-- On migration, enable new rectangles only at the next wave boundary.
+if S.balanceFrom==nil then S.balanceFrom=S.job+1;persist()end
 local function reply(id,m)rednet.send(id,m,C.proto)end
 local function allReady()
  for _,id in ipairs(S.ids)do if S.ready[id]==nil then return false end end;return true
@@ -525,11 +661,11 @@ end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
  assert(not S.lease,"Cannot advance while a dock lease is held")
+ local finished=step().kind
  if S.relocating then
   for _,p in ipairs(S.parks)do p.y=S.relocating.y end
   S.relocating=nil;S.parkHeightRequest=nil;S.serial=S.serial+1
  else
-  local finished=step().kind
   if S.job>#G.jobs then S.complete=true;S.active=false
   else
    if S.step>=#stepsCache then S.job=S.job+1;S.step=1 else S.step=S.step+1 end
@@ -540,7 +676,12 @@ local function advance()
   end
  end
  S.acks={}
- if not S.complete and not S.relocating and S.job<=#G.jobs and G.jobs[S.job].wave==1 and step().kind=="ALIGN"then
+ -- The durable depot request never abandons a load lease or partial
+ -- construction cursor. Stop at the next all-worker park barrier.
+ if S.depotRequested and (finished=="LOAD"or finished=="PARK"or finished=="RELOCATE"or finished=="CLEANUP")then
+  S.depotRequested=nil;S.active=false
+ end
+ if not S.complete and not S.relocating and S.job<=#G.jobs and (G.jobs[S.job].wave==1 or (S.job>=S.balanceFrom and G.extra[S.job])) and step().kind=="ALIGN"then
   S.active=false;S.waitingRegion=true
  end
  persist()
@@ -576,8 +717,11 @@ local function onMessage(id,m)
   if S.complete then reply(id,{kind="poll_reply",status="COMPLETE"});return end
   if not S.active or not allReady()then reply(id,{kind="poll_reply",status="WAIT",detail="Awaiting all workers / start"});return end
   local p=step()
+  if S.job>=S.balanceFrom and S.job<=#G.jobs and m.balanceCap~=1 then
+   reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before balanced wave"});return
+  end
   if p.kind=="RELOCATE"and m.parkCap~=2 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before relocating parks"});return end
-  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,parkY=p.parkY,oldDone=oldVector()});return
+  reply(id,{kind="poll_reply",status="GO",serial=S.serial,job=S.job,phase=p.kind,dx=p.dx,dz=p.dz,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom});return
  end
  local serial=C.integer(m.serial);assert(serial and serial>=1,"Invalid phase serial")
  if m.kind=="ack"then
@@ -645,9 +789,20 @@ local function command(action)
  if action=="start"then
   if not S.complete and allReady()then S.active=true;S.waitingRegion=nil
   else accepted=false end
- elseif action=="pause"then S.active=false end
- if action=="start"or action=="pause"then persist()end
- if accepted then for _,id in ipairs(S.ids)do reply(id,{kind="command",action=action})end
+ elseif action=="pause"then S.active=false
+ elseif action=="depot"then
+  if S.complete then S.depotRequested=nil;S.active=false
+  elseif not allReady()then accepted=false
+  else
+   S.depotRequested=true
+   -- Do not skip the operator's 9/12-chunk loading gate.
+   if not S.waitingRegion then S.active=true end
+  end
+ end
+ if action=="start"or action=="pause"or action=="depot"then persist()end
+ if accepted then
+  local signal=action=="depot"and(S.active and"start"or"pause")or action
+  for _,id in ipairs(S.ids)do reply(id,{kind="command",action=signal})end
  else print("Awaiting all eight ready workers or construction complete")end
  return accepted
 end
@@ -659,13 +814,14 @@ local function remoteState()
   workers[i]={id=id,done=done,status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY")),detail=p.detail,fuel=p.fuel}
   if p.pos then workers[i].pos={x=p.pos.x,y=p.pos.y,z=p.pos.z}end
  end
- local r=S.job<=#G.jobs and G.region(S.origin,S.job)or nil
- return{kind="remote_reply",status="OK",lastNonce=S.remote.lastNonce,active=S.active,complete=S.complete,waitingRegion=S.waitingRegion or false,phase=S.complete and"COMPLETE"or step().kind,job=math.min(S.job,#G.jobs),jobs=#G.jobs,total=total,target=135248,cx=r and r.x/16,cz=r and r.z/16,workers=workers,dockID=S.lease and S.lease.id}
+ local cx,cz,cx2,cz2,nchunks
+ if S.job<=#G.jobs then cx,cz,cx2,cz2,nchunks=G.bounds(S.origin,S.job,S.balanceFrom)end
+ return{kind="remote_reply",status="OK",lastNonce=S.remote.lastNonce,active=S.active,complete=S.complete,waitingRegion=S.waitingRegion or false,depotRequested=S.depotRequested or false,phase=S.complete and"COMPLETE"or step().kind,job=math.min(S.job,#G.jobs),jobs=#G.jobs,total=total,target=135248,cx=cx,cz=cz,cx2=cx2,cz2=cz2,nchunks=nchunks,workers=workers,dockID=S.lease and S.lease.id}
 end
 local function remoteHandle(id,m)
  if not S.remote or id~=S.remote.id or type(m)~="table"or m.key~=S.remote.key then return end
  local result
- if m.action=="start"or m.action=="pause"then
+ if m.action=="start"or m.action=="pause"or m.action=="depot"then
   local nonce=C.integer(m.nonce)
   if not nonce or nonce<1 or nonce<S.remote.lastNonce then result="STALE COMMAND"
   elseif nonce==S.remote.lastNonce then
@@ -674,7 +830,13 @@ local function remoteHandle(id,m)
    S.remote.lastNonce=nonce;S.remote.lastAction=m.action
    -- Commit nonce and requested state together before broadcasting start/pause.
    S.remote.lastResult=m.action=="start"and(S.complete or not allReady())and"WAIT FOR ALL WORKERS"or"APPLIED"
-   local ok=command(m.action);result=ok and"APPLIED"or S.remote.lastResult
+   if (m.action=="start"or m.action=="depot")and S.job<=#G.jobs and S.job>=S.balanceFrom and G.extra[S.job]and m.chunkCap~=1 then
+    S.remote.lastResult="UPDATE POCKET FOR 12 CHUNKS";persist();result=S.remote.lastResult
+   else
+    local ok=command(m.action)
+    if m.action=="depot"then S.remote.lastResult=ok and (S.complete and"AT DEPOT"or"RETURN QUEUED")or"WAIT FOR ALL WORKERS";persist()end
+    result=ok and S.remote.lastResult or "WAIT FOR ALL WORKERS"
+   end
   end
  elseif m.action~="status"then return end
  local r=remoteState();r.request=m.request;r.result=result
@@ -692,8 +854,10 @@ local function draw(t)
  row(1," ECLIPSE LUNA | 3x3 CHUNK CONVOY",colors.white,colors.blue)
  row(2,("%d / 135248 blocks (%.2f%%)"):format(total,100*total/135248),colors.lime)
  local phase=S.complete and"COMPLETE"or step().kind
- row(3,(" Wave %d/%d | %s %s"):format(math.min(S.job,#G.jobs),#G.jobs,phase,S.waitingRegion and"LOAD 9 CHUNKS / S"or(S.active and""or"PAUSED")),colors.yellow)
- if S.job<=#G.jobs then local r=G.region(S.origin,S.job);row(4,(" Load chunks %d-%d / %d-%d"):format(r.x/16,r.x/16+2,r.z/16,r.z/16+2),colors.cyan)else row(4," Final dock cleanup",colors.cyan)end
+ local cx,cz,cx2,cz2,nchunks
+ if S.job<=#G.jobs then cx,cz,cx2,cz2,nchunks=G.bounds(S.origin,S.job,S.balanceFrom)end
+ row(3,(" Wave %d/%d | %s %s"):format(math.min(S.job,#G.jobs),#G.jobs,phase,S.waitingRegion and("LOAD "..tostring(nchunks or 9).." CHUNKS / S")or(S.depotRequested and"RETURN QUEUED"or(S.active and""or"PAUSED"))),colors.yellow)
+ if cx then row(4,(" Load %d chunks X%d-%d Z%d-%d"):format(nchunks,cx,cx2,cz,cz2),colors.cyan)else row(4," Final dock cleanup",colors.cyan)end
  for y=5,h-2 do row(y,"")end
  for i,id in ipairs(S.ids)do local p=S.reports[id]or{};local online=lastSeen[id]and os.clock()-lastSeen[id]<10
   local status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY"))
@@ -702,13 +866,15 @@ local function draw(t)
  local id=selected or(S.lease and S.lease.id);local p=id and S.reports[id]
  if p then local y=13;row(y," GPS "..id..": "..C.pos(p.pos),colors.lightGray);y=y+1;local txt=tostring(p.detail or p.status);while#txt>0 and y<=h-2 do row(y,txt:sub(1,w),colors.orange);txt=txt:sub(w+1);y=y+1 end end
  row(h-1," [S] START / RESUME  [P] PAUSE  [R] STATUS",colors.white,colors.blue)
- row(h," [1-8] DETAILS | [0] DOCK",colors.lightGray)
+ row(h," [1-8] DETAILS | [0] DOCK | [D] RETURN",colors.lightGray)
 end
 local function refresh()draw(term);if mon then pcall(draw,mon)end end
 local function controls()
  while true do local e,a,x,y=os.pullEvent()
-  if e=="char"then a=a:lower();if a=="s"then command("start")elseif a=="p"then command("pause")elseif a=="r"then command("status")elseif a=="0"then selected=nil elseif tonumber(a)then selected=S.ids[tonumber(a)]end;refresh()
-  elseif e=="monitor_touch"and mon then local _,h=mon.getSize();if y==h-1 then if x<=19 then command("start")elseif x<=30 then command("pause")else command("status")end elseif y>=5 and y<=12 then selected=S.ids[y-4]end;refresh()end
+  if e=="char"then a=a:lower();if a=="s"then command("start")elseif a=="p"then command("pause")elseif a=="d"then command("depot")elseif a=="r"then command("status")elseif a=="0"then selected=nil elseif tonumber(a)then selected=S.ids[tonumber(a)]end;refresh()
+  elseif e=="mouse_click"then local _,h=term.getSize()
+   if y==h and x>=26 then command("depot")elseif y==h-1 then if x<=19 then command("start")elseif x<=30 then command("pause")else command("status")end elseif y>=5 and y<=12 then selected=S.ids[y-4]end;refresh()
+  elseif e=="monitor_touch"and mon then local _,h=mon.getSize();if y==h-1 then if x<=19 then command("start")elseif x<=30 then command("pause")else command("status")end elseif y==h and x>=26 then command("depot")elseif y>=5 and y<=12 then selected=S.ids[y-4]end;refresh()end
  end
 end
 local function receive()

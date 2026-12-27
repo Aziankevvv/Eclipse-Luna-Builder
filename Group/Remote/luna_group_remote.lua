@@ -50,7 +50,6 @@ function C.pos(p)
  return ("%d %d %d"):format(p.x,p.y,p.z)
 end
 return C
-
 end)()
 local REMOTE="eclipse.luna.builder.group.remote.v1"
 local A={...};local cmd=A[1]or"run";local base="luna_group_remote_state"
@@ -77,7 +76,7 @@ local data,selected,pending,message,lastSeen,pendingSince=nil,0,nil,"Connecting.
 local request=0
 local function send(action)
  request=request+1
- local m={action=action,key=S.key,request=request}
+ local m={action=action,key=S.key,request=request,chunkCap=1}
  if action~="status"then
   S.nonce=(S.nonce or 0)+1;C.save(base,S);C.save(base,S);m.nonce=S.nonce
   pending=m.nonce;pendingSince=os.clock();message="Sending "..action.."..."
@@ -98,10 +97,10 @@ local function draw()
  row(2,"Host "..S.host.." "..(online and"CONNECTED"or"OFFLINE"),online and colors.lime or colors.red)
  if data then
   row(3,("%d/%d %.2f%%"):format(data.total,data.target,100*data.total/data.target),colors.lime)
-  local phase=data.waitingRegion and"LOAD 9 CHUNKS / S"or(data.active and data.phase or"PAUSED "..data.phase)
+  local phase=data.waitingRegion and("LOAD "..tostring(data.nchunks or 9).." CHUNKS / S")or(data.depotRequested and"RETURN QUEUED"or(data.active and data.phase or"PAUSED "..data.phase))
   row(4,("Wave %d/%d"):format(data.job,data.jobs),colors.cyan)
   row(5,phase,colors.yellow)
-  if data.cx then row(6,("Chunks X%d-%d Z%d-%d"):format(data.cx,data.cx+2,data.cz,data.cz+2),colors.lightGray)end
+  if data.cx then row(6,("Chunks X%d-%d Z%d-%d"):format(data.cx,data.cx2 or data.cx+2,data.cz,data.cz2 or data.cz+2),colors.lightGray)end
   for i,p in ipairs(data.workers or{})do
    local display=("%d %d %-10s %d"):format(i,p.id,p.status,p.done)
    row(i+6,display, p.status=="BLOCKED"and colors.red or p.status=="OFFLINE"and colors.orange or colors.cyan,selected==i and colors.gray or colors.black)
@@ -114,7 +113,9 @@ local function draw()
    while#txt>0 and y<=h-2 do row(y,txt:sub(1,w),colors.orange);txt=txt:sub(w+1);y=y+1 end
   else row(15,"Dock: "..tostring(data.dockID or"FREE"),colors.white);row(16,"Select worker: 1-8",colors.lightGray)end
  end
- row(h-1," [S] START    [P] PAUSE",colors.white,colors.blue)
+ local q=math.floor(w/3)
+ local function button(label,n)return(label..string.rep(" ",n)):sub(1,n)end
+ row(h-1,button("S START",q)..button("P PAUSE",q)..button("D DEPOT",w-2*q),colors.white,colors.blue)
  row(h,message or"R refresh  0 overview",online and colors.lightGray or colors.orange)
 end
 local function receive()
@@ -134,13 +135,13 @@ local function controls()
   local e,a,x,y=os.pullEvent()
   if e=="char"then
    a=a:lower()
-   if a=="s"or a=="p"then if not pending and os.clock()-lastSeen<8 then send(a=="s"and"start"or"pause")else message="Wait for host connection"end
+   if a=="s"or a=="p"or a=="d"then if not pending and os.clock()-lastSeen<8 then send(a=="s"and"start"or a=="p"and"pause"or"depot")else message="Wait for host connection"end
    elseif a=="r"then send("status")
    elseif a=="0"then selected=0
    elseif tonumber(a)and tonumber(a)>=1 and tonumber(a)<=8 then selected=tonumber(a)end;draw()
   elseif e=="mouse_click"then
    local w,h=term.getSize()
-   if y==h-1 and not pending and os.clock()-lastSeen<8 then send(x<=w/2 and"start"or"pause")
+   if y==h-1 and not pending and os.clock()-lastSeen<8 then local q=math.floor(w/3);send(x<=q and"start"or x<=2*q and"pause"or"depot")
    elseif y>=7 and y<=14 then selected=y-6 end;draw()
   end
  end

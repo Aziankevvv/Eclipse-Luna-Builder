@@ -1,6 +1,6 @@
 # Eclipse Luna Group Convoy — 3×3 chunks
 
-Eight Turtles build one **48×48 block, nine-chunk region** at a time. This release migrates the eight-worker compact Fleet edition for the current blueprint and origin (X mod 16 = 6, Z mod 16 = 8, original SingleDock prefix 526). The 21 nonempty regions have 57 capacity-limited material waves. All eight workers remain members of the group, including those with no blocks in a particular wave.
+Eight Turtles normally build one **48×48 block, nine-chunk region** at a time, optionally extending by one neighboring chunk strip when at least four workers would otherwise be idle. This release migrates the eight-worker compact Fleet edition for the current blueprint and origin (X mod 16 = 6, Z mod 16 = 8, original SingleDock prefix 526). The 21 nonempty regions have 57 capacity-limited material waves. All eight workers remain members of the group, including those with no blocks in a particular wave.
 
 ## 1. Prepare the existing fleet
 
@@ -32,8 +32,8 @@ Once all eight are READY, the dashboard displays the imported block count. Press
 
 - **LOAD:** one Turtle at a time uses the shared chest under a durable exclusive lease. It returns unused material, obtains the exact manifest for its upcoming wave and fuel, returns to its assigned park, and waits. The others cannot leave for the build until all eight have finished loading.
 - **UP/MOVE:** all ascend to different safe altitudes (Y227–234 for the example origin). The host synchronizes every eight horizontal blocks; no Turtle proceeds until all eight have reached the same formation waypoint. The player must follow the convoy or ensure the route is loaded.
-- **ARRIVAL GATE:** after the convoy reaches a new region, the host pauses before ALIGN and displays LOAD 9 CHUNKS / S. Load the nine displayed chunks, then press S. Within the same region, subsequent material waves do not stop at this gate again.
-- **ALIGN/DOWN/BUILD:** each Turtle aligns above its own disjoint six-block-wide strip of the 48×48 region, descends and works bottom-up. Previously committed blocks are excluded and any already matching block is accepted without replacing it. An unexpected block stops the worker instead of being dug.
+- **ARRIVAL GATE:** after the convoy reaches a new region, the host pauses before ALIGN and displays LOAD 9 CHUNKS / S. Load the nine displayed chunks, then press S. Within the same region, subsequent material waves stop again only when a neighboring strip is added (LOAD 12 CHUNKS / S).
+- **ALIGN/DOWN/BUILD:** each Turtle aligns above a disjoint work rectangle, descends and works bottom-up. Idle workers share the current wave's work; with at least four initially idle workers, eligible helpers may also work in one adjoining chunk strip. Previously committed blocks are excluded and any already matching block is accepted without replacing it. An unexpected block stops the worker instead of being dug.
 - **UPBACK/ALIGNBACK/MOVE/PARK:** all wait for the other workers before returning in formation to the compact parks, then the next wave begins.
 - **CLEANUP:** unused material is returned to the chest and each worker parks. The dashboard completes only after all eight are finished.
 
@@ -74,3 +74,30 @@ For all **future** worker program updates, pause the host first, exit the dashbo
     luna_fleet_host updateworkers
 
 The host downloads the fixed public project worker file, verifies its Lua syntax, size and byte checksum, and sends the update request to all eight configured IDs. Each loaded worker pauses safely, downloads the exact matching file, checks and swaps only its program (not checkpoint files), acknowledges and reboots if changed. Already current workers report ALREADY; unavailable workers report OFFLINE after the timeout and can be retried later. Known default startup scripts gain recovery for an interrupted file swap. Updater support requires one initial manual installation of this version on each worker. Keep the existing startup files and program filenames; never delete the state files. Resume only after all desired workers have acknowledged and reconnected.
+
+
+## Balanced and adjacent-chunk work allocation
+
+Install the latest host program while the group is paused, then use the centralized updater:
+
+    luna_fleet_host updateworkers
+    luna_fleet_host run
+
+Wait for the eight workers to reconnect before pressing S. Update the Pocket Computer program once as well (the saved pairing remains unchanged); it now displays the actual 9- or 12-chunk bounds. Exit the Pocket program and, using the existing installed name, run:
+
+    delete luna_remote.lua
+    wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Remote/luna_group_remote.lua luna_remote.lua
+    luna_remote An old pocket can pause the group but cannot start an expanded wave. Existing startup files and checkpoints stay in place.
+
+On an existing build, the current wave completes with its original assignments, material manifests and cursors. The next wave begins the new allocation automatically. A new build uses balanced assignments from wave 1.
+
+Otherwise idle workers split busy workers' existing tasks into non-overlapping rectangles within the active 3×3 chunk region. When **at least four workers would originally have no task**, helpers may take eligible blocks from one directly adjacent row or column of chunks (maximum 3×4 or 4×3, twelve chunks). The extra tasks come from the first material wave of a future neighboring region. The remaining helpers share current-region work. If there is no suitable neighboring work, the group stays in its current 3×3 region. The plan reserves exact blocks so that future waves cannot build them twice. Borrowed columns are avoided during later movement; a safe overhead route is used when necessary. All workers load their own exact materials before departure, use separate flight lanes and synchronize on every movement barrier.
+
+Whenever the group extends its work area, the host and updated pocket display LOAD 12 CHUNKS / S and exact chunk bounds before descent. Load all twelve chunks and press S. A single-chunk loader is not sufficient. The blueprint's original wave numbering and completion counters remain intact; never delete state files. A worker with no remaining blocks stays in its separate flight lane.
+
+The generated plan fills the 166 previously empty assignments in the original 57 blueprint waves before subtracting saved progress. It contains 16 eligible adjacent-strip extensions. The actual work depends on the saved progress and the first balanced wave after upgrading. Local simulation is not an in-game performance benchmark.
+
+
+## Return to depot
+
+Press D or tap **RETURN** on the host / **D DEPOT** on the pocket. The request is saved across restarts. If the Turtles are loading material, they finish the current exclusive dock transfers and park, without departing. If they are already in flight or building, they finish that material wave and return together to their individual depot parks. At the next safe park barrier the host pauses automatically. The 9/12-chunk arrival gate must still be confirmed if reached; the return request does not override chunk-loading safety. Press S to continue with the saved materials and progress. P still pauses immediately; it does not discard a pending return request.

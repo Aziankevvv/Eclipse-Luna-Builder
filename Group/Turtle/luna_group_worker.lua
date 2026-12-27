@@ -51,7 +51,6 @@ function C.pos(p)
  return ("%d %d %d"):format(p.x,p.y,p.z)
 end
 return C
-
 end)()
 local U=(function()
 -- Byte-checked update from this project's fixed public release URL.
@@ -116,7 +115,6 @@ function U.install(C,data,hash,path)
  return true
 end
 return U
-
 end)()
 local F=(function()
 local F={}
@@ -168,7 +166,6 @@ function F.partition(B,n,index,prefix)
  return B
 end
 return F
-
 end)()
 local G=(function()
 local G={prefix=526,modX=6,modZ=8,jobs={
@@ -253,8 +250,146 @@ function G.steps(origin,parks,job)
  for n=#path-1,1,-1 do s[#s+1]={kind="MOVE",dx=path[n].dx,dz=path[n].dz}end
  s[#s+1]={kind="PARK"};return s
 end
-return G
 
+-- Helper rectangles: relative Xmin,Xmax,Zmin,Zmax,unfiltered count.
+G.balanced={
+ {{42,47,36,47,301},{36,41,41,47,186},{12,17,0,47,11},{18,23,0,47,151},{24,29,0,47,235},{30,35,0,47,308},{36,41,0,40,202},{42,47,0,35,319}},
+ {false,false,false,false,{42,47,35,41,140},{42,47,42,47,139},{42,47,29,34,132},{42,47,0,28,138}},
+ {{0,5,0,47,776},{6,11,0,47,740},{12,17,0,47,792},{18,23,0,47,704},{24,29,0,47,745},{30,35,0,47,752},{36,41,0,47,791},{42,47,0,47,715}},
+ {{0,5,0,47,467},{6,11,0,47,520},{12,17,0,47,605},{18,23,0,47,655},{24,29,0,47,550},{30,35,0,47,624},{36,41,0,47,499},{42,47,0,47,517}},
+ {false,false,{12,17,0,47,32},{18,23,0,47,38},{24,29,0,35,36},false,false,{24,29,36,47,34}},
+ {{0,5,0,36,344},{6,11,0,40,182},{12,17,0,47,285},{18,23,0,47,216},{24,29,0,47,96},{0,5,37,42,164},{6,11,41,47,174},{0,5,43,47,186}},
+ {{0,5,0,31,43},false,false,false,{0,5,37,41,51},{0,5,42,47,48},{0,5,32,34,28},{0,5,35,36,23}},
+ {{0,5,0,33,316},{6,11,0,40,309},{12,17,0,47,247},{18,23,0,47,119},{24,29,0,47,14},{0,5,34,42,177},{6,11,41,47,280},{0,5,43,47,159}},
+ {{0,5,0,28,57},false,false,false,false,{0,2,37,47,56},{3,5,37,47,56},{0,5,29,36,50}},
+ {{0,5,0,47,74},{6,11,0,47,159},{12,17,0,47,238},{18,23,0,47,328},{24,29,0,47,488},{30,35,0,47,648},{36,41,0,47,655},{42,47,0,47,677}},
+ {false,false,false,false,{42,47,31,47,112},{42,47,21,30,61},{36,41,0,47,62},{42,47,0,20,56}},
+ {{0,5,0,47,548},{6,11,0,47,616},{12,17,0,47,700},{18,23,0,47,734},{24,29,0,47,807},{30,35,0,47,620},{36,41,0,47,565},{42,47,0,47,571}},
+ {{0,5,0,47,345},{6,11,0,47,583},{12,17,0,47,566},{18,23,0,47,647},{24,29,0,47,558},{30,35,0,47,507},{36,41,0,47,559},{42,47,0,47,146}},
+ {false,false,{12,17,0,47,239},{18,23,0,47,399},{24,29,0,47,543},{30,35,0,47,124},false,false},
+ {false,false,false,{18,20,0,47,46},{24,29,0,47,39},false,{21,23,0,42,21},{21,23,43,47,27}},
+ {{0,5,0,47,732},{6,11,0,47,650},{12,17,0,47,611},{18,23,0,47,418},{24,29,0,47,295},{30,35,0,47,213},{36,41,0,47,114},{42,47,0,47,206}},
+ {{0,2,0,27,27},{6,11,0,47,51},false,false,false,false,{0,5,28,47,47},{3,5,0,27,24}},
+ {{36,41,38,47,317},{42,47,34,47,315},{34,35,0,47,178},{18,23,0,47,34},{24,29,0,47,163},{30,33,0,47,183},{36,41,0,37,333},{42,47,0,33,317}},
+ {false,false,false,false,{42,47,36,47,155},{42,47,25,35,78},{36,41,0,47,9},{42,47,0,24,80}},
+ {{18,23,26,47,423},{6,11,0,47,751},{12,17,0,47,798},{18,23,0,25,421},{24,29,0,47,833},{30,35,0,47,696},{36,41,0,47,769},{42,47,0,47,769}},
+ {{33,35,0,47,368},{6,11,0,47,589},{12,17,0,47,580},{18,23,0,47,568},{24,29,0,47,648},{30,32,0,47,368},{36,41,0,47,586},{42,47,0,47,633}},
+ {{12,17,25,47,178},{18,23,24,47,147},{12,17,0,24,178},{18,23,0,23,141},{24,29,0,47,170},{30,35,0,47,81},{36,41,0,47,164},{42,47,0,47,254}},
+ {{0,5,0,47,882},{6,11,0,47,754},{12,17,0,47,675},{18,23,0,47,432},{24,29,0,47,432},{30,35,0,47,470},{36,41,0,47,741},{42,47,0,47,799}},
+ {{0,5,0,16,327},{6,11,0,47,585},{12,17,0,47,247},{0,5,17,47,327},{36,41,25,47,304},{42,47,17,47,295},{36,41,0,24,307},{42,47,0,16,296}},
+ {{0,5,0,47,251},{6,11,0,47,361},false,false,false,false,{36,41,0,47,729},{42,47,0,47,621}},
+ {false,false,false,false,{45,47,0,47,281},{36,41,24,47,207},{36,41,0,23,200},{42,44,0,47,284}},
+ {{0,5,0,47,839},{6,11,0,47,872},{12,17,0,47,761},{18,23,0,47,715},{24,29,0,47,829},{30,35,0,47,762},{36,41,0,47,867},{42,47,0,47,823}},
+ {{0,5,0,47,530},{6,11,0,47,695},{12,17,0,47,844},{18,23,0,47,773},{24,29,0,47,735},{30,35,0,47,719},{36,41,0,47,691},{42,47,0,47,413}},
+ {{0,5,0,47,479},{6,11,0,47,572},{12,17,0,47,376},{18,23,0,47,501},{24,29,0,47,375},{30,35,0,47,568},{36,41,0,47,594},{42,47,0,47,572}},
+ {{0,5,0,47,461},{6,11,0,47,193},false,false,false,false,{36,41,0,47,250},{42,47,0,47,533}},
+ {{0,5,0,47,793},{6,11,0,47,624},{12,17,0,47,432},{18,23,0,47,432},{24,29,0,47,432},{30,35,0,47,681},{36,41,0,47,798},{42,47,0,47,844}},
+ {{0,2,0,47,288},{6,11,0,47,553},{30,35,25,47,332},{3,5,0,47,294},{36,41,20,47,289},{30,35,0,24,324},{36,41,0,19,291},{42,47,0,47,568}},
+ {{0,2,0,47,285},{6,7,0,47,323},{8,11,0,47,311},{3,5,0,47,281},{36,41,25,47,178},{30,35,0,47,15},{36,41,0,24,178},{42,47,0,47,288}},
+ {{0,2,0,8,83},{6,11,0,47,3},{0,2,25,47,158},{3,5,0,11,82},{3,5,25,37,86},{3,5,12,24,86},{3,5,38,47,82},{0,2,9,24,84}},
+ {{0,5,0,20,1},{0,5,26,26,1},{0,5,23,23,1},{0,5,29,31,1},{0,5,32,47,2},{0,5,21,22,2},{0,5,24,25,2},{0,5,27,28,2}},
+ {{0,5,0,47,833},{6,11,0,47,695},{12,17,0,47,771},{18,23,0,47,769},{24,29,0,25,433},{30,35,0,47,760},{36,41,0,47,666},{24,29,26,47,449}},
+ {{0,5,0,47,581},{6,8,0,47,366},{12,17,0,47,584},{18,23,0,47,695},{24,29,0,47,654},{30,35,0,47,590},{36,41,0,47,136},{9,11,0,47,365}},
+ {{0,5,0,47,237},{6,11,0,47,87},{12,17,0,47,164},{18,23,0,47,192},{24,29,0,23,126},{30,35,0,24,157},{30,35,25,47,157},{24,29,24,47,125}},
+ {{0,5,0,5,170},{6,11,0,8,276},{12,17,0,47,318},{18,23,0,47,241},{24,29,0,47,79},{0,5,14,47,313},{6,11,9,47,309},{0,5,6,13,153}},
+ {{0,1,0,10,80},{6,11,0,47,73},false,false,false,false,{0,5,11,47,163},{2,5,0,10,87}},
+ {{0,5,0,47,70},{6,11,0,47,63},{12,17,0,47,190},{18,23,0,47,280},{24,29,0,47,408},{30,35,0,47,638},{36,41,0,47,657},{42,47,0,47,668}},
+ {{42,47,17,22,48},{42,47,30,32,38},{42,47,9,12,42},{42,47,23,29,45},{42,47,13,16,50},{42,47,33,47,47},{36,41,0,47,60},{42,47,0,8,84}},
+ {{0,5,0,47,535},{6,11,0,47,583},{12,17,0,47,704},{18,23,0,47,791},{24,29,0,47,762},{30,35,0,47,623},{36,41,0,47,540},{42,47,0,47,576}},
+ {{0,5,0,47,402},{6,11,0,47,562},{12,17,0,47,640},{18,23,0,47,593},{24,29,0,47,515},{30,35,0,47,494},{36,41,0,47,570},{42,47,0,47,214}},
+ {{21,23,0,47,274},{6,11,0,47,76},{12,17,0,47,198},{18,20,0,47,248},{24,26,0,47,250},{30,35,0,47,164},{36,41,0,47,37},{27,29,0,47,252}},
+ {false,false,false,{18,23,0,47,1},{24,26,0,8,49},false,{27,29,0,47,101},{24,26,9,47,53}},
+ {{0,5,0,47,671},{6,11,0,47,641},{12,17,0,47,560},{18,23,0,47,363},{24,29,0,47,247},{30,35,0,47,159},{36,41,0,47,20},{42,47,0,47,259}},
+ {{0,5,0,16,56},{6,11,0,47,60},false,false,false,false,{0,5,25,47,112},{0,5,17,24,56}},
+ {{36,41,11,47,363},{42,47,15,47,317},{34,35,0,47,200},{18,23,0,47,150},{24,29,0,47,258},{30,33,0,47,230},{36,41,0,10,347},{42,47,0,14,330}},
+ {{42,47,11,18,56},{42,47,4,7,53},{42,47,25,47,97},{45,47,0,3,61},{42,47,19,24,52},{42,47,8,10,46},{36,41,0,47,20},{42,44,0,3,55}},
+ {{42,47,14,47,317},{39,41,0,47,246},{12,17,0,47,62},{18,23,0,47,206},{24,29,0,47,283},{30,35,0,47,362},{36,38,0,47,236},{42,47,0,13,320}},
+ {false,false,false,false,{42,47,14,20,161},{42,47,6,13,144},{42,47,21,47,140},{42,47,0,5,158}},
+ {{0,5,0,47,801},{6,11,0,47,760},{12,17,0,47,821},{18,23,0,47,737},{24,29,0,47,789},{30,35,0,47,790},{36,41,0,47,783},{42,47,0,47,766}},
+ {{0,5,0,47,464},{6,11,0,47,553},{12,17,0,47,539},{18,23,0,47,589},{24,29,0,47,542},{30,35,0,47,644},{36,41,0,47,558},{42,47,0,47,486}},
+ {{0,5,0,47,49},{6,11,0,47,14},{12,17,0,47,121},{18,23,0,13,65},{24,29,0,47,86},{18,23,14,47,60},{36,41,0,47,18},{42,47,0,47,78}},
+ {{0,5,0,11,318},{6,11,0,6,222},{12,17,0,47,333},{18,23,0,47,264},{24,29,0,47,176},{30,35,0,47,10},{0,5,12,47,339},{6,11,7,47,230}},
+ {{0,5,0,4,32},{0,5,12,13,36},{0,5,17,19,30},{0,1,7,11,38},{0,5,14,16,38},{2,5,7,11,34},{0,5,20,47,35},{0,5,5,6,27}},
+}
+G.extra={
+ [2]={{src=3,worker=1,rect={12,14,32,39},dx=1,dz=0,n=141,rm={[3]=141}},{src=3,worker=2,rect={3,5,32,39},dx=1,dz=0,n=108,rm={[1]=108}},{src=3,worker=3,rect={3,5,16,23},dx=1,dz=0,n=103,rm={[1]=103}},{src=3,worker=4,rect={6,8,24,31},dx=1,dz=0,n=99,rm={[2]=99}},},
+ [5]={{src=12,worker=1,rect={0,2,0,7},dx=0,dz=1,n=161,rm={[1]=161}},{src=12,worker=2,rect={3,5,0,7},dx=0,dz=1,n=108,rm={[1]=108}},{src=12,worker=6,rect={9,11,8,15},dx=0,dz=1,n=105,rm={[2]=105}},{src=12,worker=7,rect={12,14,8,15},dx=0,dz=1,n=99,rm={[3]=99}},},
+ [7]={{src=10,worker=2,rect={12,14,0,7},dx=0,dz=1,n=112,rm={[3]=112}},{src=10,worker=3,rect={6,8,0,7},dx=0,dz=1,n=70,rm={[2]=70}},{src=10,worker=4,rect={0,2,0,7},dx=0,dz=1,n=34,rm={[1]=34}},},
+ [9]={{src=10,worker=2,rect={33,35,16,23},dx=-1,dz=0,n=134,rm={[6]=134}},{src=10,worker=3,rect={39,41,24,31},dx=-1,dz=0,n=121,rm={[7]=121}},{src=10,worker=4,rect={45,47,16,23},dx=-1,dz=0,n=110,rm={[8]=110}},{src=10,worker=5,rect={45,47,32,39},dx=-1,dz=0,n=110,rm={[8]=110}},},
+ [11]={{src=31,worker=1,rect={33,35,8,15},dx=0,dz=1,n=109,rm={[6]=109}},{src=31,worker=2,rect={36,38,8,15},dx=0,dz=1,n=72,rm={[7]=72}},{src=31,worker=3,rect={45,47,0,7},dx=0,dz=1,n=72,rm={[8]=72}},{src=31,worker=4,rect={42,44,8,15},dx=0,dz=1,n=71,rm={[8]=71}},},
+ [14]={{src=27,worker=1,rect={12,14,8,15},dx=0,dz=1,n=96,rm={[3]=96}},{src=27,worker=2,rect={33,35,8,15},dx=0,dz=1,n=83,rm={[6]=83}},{src=27,worker=7,rect={21,23,0,7},dx=0,dz=1,n=76,rm={[4]=76}},{src=27,worker=8,rect={24,26,0,7},dx=0,dz=1,n=75,rm={[5]=75}},},
+ [15]={{src=27,worker=1,rect={24,26,8,15},dx=0,dz=1,n=74,rm={[5]=74}},{src=27,worker=2,rect={21,23,8,15},dx=0,dz=1,n=72,rm={[4]=72}},{src=27,worker=3,rect={27,29,8,15},dx=0,dz=1,n=72,rm={[5]=72}},{src=27,worker=6,rect={18,20,0,7},dx=0,dz=1,n=71,rm={[4]=71}},},
+ [17]={{src=18,worker=3,rect={36,38,32,39},dx=-1,dz=0,n=153,rm={[1]=36,[7]=117}},{src=18,worker=4,rect={39,41,40,47},dx=-1,dz=0,n=129,rm={[1]=129}},{src=18,worker=5,rect={42,44,40,47},dx=-1,dz=0,n=96,rm={[2]=96}},{src=18,worker=6,rect={45,47,40,47},dx=-1,dz=0,n=94,rm={[2]=94}},},
+ [19]={{src=20,worker=1,rect={33,35,8,15},dx=0,dz=1,n=90,rm={[6]=90}},{src=20,worker=2,rect={36,38,8,15},dx=0,dz=1,n=78,rm={[7]=78}},{src=20,worker=3,rect={36,38,0,7},dx=0,dz=1,n=75,rm={[7]=75}},{src=20,worker=4,rect={39,41,0,7},dx=0,dz=1,n=72,rm={[7]=72}},},
+ [25]={{src=27,worker=3,rect={9,11,16,23},dx=1,dz=0,n=104,rm={[2]=104}},{src=27,worker=4,rect={12,14,32,39},dx=1,dz=0,n=96,rm={[3]=96}},{src=27,worker=5,rect={9,11,24,31},dx=1,dz=0,n=94,rm={[2]=94}},{src=27,worker=6,rect={6,8,24,31},dx=1,dz=0,n=84,rm={[2]=84}},},
+ [26]={{src=27,worker=1,rect={3,5,24,31},dx=1,dz=0,n=82,rm={[1]=82}},{src=27,worker=2,rect={12,14,40,47},dx=1,dz=0,n=81,rm={[3]=81}},{src=27,worker=3,rect={3,5,16,23},dx=1,dz=0,n=80,rm={[1]=80}},{src=27,worker=4,rect={9,11,32,39},dx=1,dz=0,n=79,rm={[2]=79}},},
+ [30]={{src=43,worker=3,rect={42,44,0,7},dx=0,dz=1,n=166,rm={[8]=166}},{src=43,worker=4,rect={3,5,0,7},dx=0,dz=1,n=127,rm={[1]=127}},{src=43,worker=5,rect={0,2,0,7},dx=0,dz=1,n=117,rm={[1]=117}},{src=43,worker=6,rect={39,41,0,7},dx=0,dz=1,n=112,rm={[7]=112}},},
+ [40]={{src=41,worker=3,rect={36,38,24,31},dx=-1,dz=0,n=137,rm={[7]=137}},{src=41,worker=4,rect={39,41,16,23},dx=-1,dz=0,n=117,rm={[7]=117}},{src=41,worker=5,rect={33,35,24,31},dx=-1,dz=0,n=110,rm={[6]=110}},{src=41,worker=6,rect={45,47,8,15},dx=-1,dz=0,n=107,rm={[8]=107}},},
+ [46]={{src=53,worker=1,rect={27,29,0,7},dx=0,dz=1,n=89,rm={[5]=89}},{src=53,worker=2,rect={21,23,0,7},dx=0,dz=1,n=87,rm={[4]=87}},{src=53,worker=3,rect={18,20,0,7},dx=0,dz=1,n=82,rm={[4]=82}},{src=53,worker=6,rect={24,26,0,7},dx=0,dz=1,n=82,rm={[5]=82}},},
+ [48]={{src=49,worker=3,rect={33,35,0,7},dx=-1,dz=0,n=199,rm={[3]=120,[6]=79}},{src=49,worker=4,rect={39,41,16,23},dx=-1,dz=0,n=147,rm={[1]=147}},{src=49,worker=5,rect={36,38,8,15},dx=-1,dz=0,n=146,rm={[1]=104,[7]=42}},{src=49,worker=6,rect={42,44,0,7},dx=-1,dz=0,n=97,rm={[8]=97}},},
+ [52]={{src=53,worker=1,rect={12,14,8,15},dx=1,dz=0,n=141,rm={[3]=141}},{src=53,worker=2,rect={3,5,8,15},dx=1,dz=0,n=108,rm={[1]=108}},{src=53,worker=3,rect={3,5,16,23},dx=1,dz=0,n=97,rm={[1]=97}},{src=53,worker=4,rect={6,8,16,23},dx=1,dz=0,n=97,rm={[2]=97}},},
+}
+
+G.bySource={}
+for job,entries in pairs(G.extra)do
+ for _,e in ipairs(entries)do e.dest=job;local t=G.bySource[e.src]or{};G.bySource[e.src]=t;t[#t+1]=e end
+end
+function G.area(origin,job,i,balanceFrom)
+ if not balanceFrom or job<balanceFrom then return G.strip(origin,job,i) end
+ local r=G.region(origin,job)
+ for _,e in ipairs(G.extra[job]or{})do if e.worker==i then
+  local a=e.rect;return r.x+a[1]+48*e.dx,r.x+a[2]+48*e.dx,r.z+a[3]+48*e.dz,r.z+a[4]+48*e.dz
+ end end
+ local a=G.balanced[job][i]
+ if not a then return nil end
+ return r.x+a[1],r.x+a[2],r.z+a[3],r.z+a[4]
+end
+function G.route(job,px,pz,balanceFrom)
+ if not balanceFrom or job<balanceFrom then return job,math.floor(px/6)+1 end
+ for _,e in ipairs(G.bySource[job]or{})do local a=e.rect
+  if e.dest>=balanceFrom and px>=a[1]and px<=a[2]and pz>=a[3]and pz<=a[4]then return e.dest,e.worker end
+ end
+ for i,a in ipairs(G.balanced[job]) do
+  if a and px>=a[1] and px<=a[2] and pz>=a[3] and pz<=a[4] then return job,i end
+ end
+ error("Unassigned blueprint coordinate")
+end
+function G.count(job,i,balanceFrom)
+ if not balanceFrom or job<balanceFrom then return G.jobs[job].counts[i] end
+ local a=G.balanced[job][i];local n=a and a[5]or 0
+ for _,e in ipairs(G.extra[job]or{})do if e.worker==i then n=n+e.n end end
+ for _,e in ipairs(G.bySource[job]or{})do if e.dest>=balanceFrom then n=n-(e.rm[i]or 0)end end
+ return n
+end
+-- Never route at build height through already built borrowed columns.
+-- Return X-first, Z-first or overhead detour; both endpoints must be
+-- unborrowed columns for source wave tasks.
+function G.routeMode(origin,job,balanceFrom,x,z,tx,tz)
+ if not balanceFrom then return 1 end
+ local entries=G.bySource[job];if not entries then return 1 end
+ local r=G.region(origin,job)
+ local function intersects(x0,z0,x1,z1)
+  for _,e in ipairs(entries)do if e.dest>=balanceFrom then
+   local a=e.rect
+   if math.max(x0,x1)>=r.x+a[1]and math.min(x0,x1)<=r.x+a[2]and math.max(z0,z1)>=r.z+a[3]and math.min(z0,z1)<=r.z+a[4]then return true end
+  end end
+  return false
+ end
+ if not intersects(x,z,tx,z)and not intersects(tx,z,tx,tz)then return 1 end
+ if not intersects(x,z,x,tz)and not intersects(x,tz,tx,tz)then return 2 end
+ return 3
+end
+function G.bounds(origin,job,balanceFrom)
+ local r=G.region(origin,job);local x,z=r.x/16,r.z/16
+ local x1,z1,x2,z2=x,z,x+2,z+2
+ local e=balanceFrom and job>=balanceFrom and G.extra[job]and G.extra[job][1]
+ if e then
+  if e.dx<0 then x1=x1-1 elseif e.dx>0 then x2=x2+1 end
+  if e.dz<0 then z1=z1-1 elseif e.dz>0 then z2=z2+1 end
+ end
+ return x1,z1,x2,z2,(x2-x1+1)*(z2-z1+1)
+end
+return G
 end)()
 local B=(function()
 return {w=226,h=64,l=226,total=135248,checksum=806005728, id="ECLIPSE-ORBITAL-806005728",palette={
@@ -382,7 +517,6 @@ return {w=226,h=64,l=226,total=135248,checksum=806005728, id="ECLIPSE-ORBITAL-80
 "336a850304336a5e030433695c03043369830304336885040433685f040433675d020433675f010b336782010b33678302043366840108336683020b3366810104336660010433665f030b33655e010b33655f03043365800304336583010b3364830404336461040433635f040433637f040433628104043362630404336161050433617c050433607f05043360660504335f630304335f66020b335f680104335f790104335f7a020b335f7c0304335e7d0104335e7c020b335e7a0504335e6b0504335e66020b335e640104335d66010b335d670904335d70020b335d720904335d7b0108335c790804335c71020b335c6f0804335b6b0504335b70020b335b720504345d750404345d71020b345d6f0404345e690704345e70010b345e710108345e720704345f7a010b345f790804345f71010b345f700108345f6f0804345f6701083460660104346067010b3460680804346070020b346072080434607a010b34607b010434617d030434617a020b346178030434616b0304346168020b34616603043462630504346268010b346279010b34627a050434637f06043463670604346461050434647c050434658004043465640404346660040434667e0404346782020b346780010834677f02043467630204346761020b34675f010834685f0204346861020b34687f020b346881020434698304043469610404346a5e0404346a800404346b830404346b610404346c5d0404346c810404346d840404346d600404346e5d0404346e810404346f840404346f60040434705d020b34705f0108347060010b347081020b3470830108347084010b347184020b3471820108347181010b347160020b34715e010834715d010b34725d040434728104043473840404347360040434745d040434748104043475840404347560040434765e040434768004043477830404347761040434785e040434788004043479820204347980020b347962020b3479600204347a5f030b347a620204347a7e0204347a80020b347a820108347b810404347b630404347c610404347c7d0404347d800504347d650504347e620604347e7a0604347f7e0504347f79010b347f68010b347f67050434806403043480670108348068010b34806903043480760304348079020b34807b030434817b010434817a010b3481790804348171020b34816f0804348167010b3481660104348267010b3482680804348270010b3482710108348272080434827a01083483780704348371010b348370010834836f070434846c0404348470020b348472040435816c0404358170020a35817204043580780704358071020a35806f0704357f670104357f68010a357f690704357f70020a357f720704357f79010a357f7a0104357e7b0204357e79020a357e770604357e71020a357e6f0604357e69020a357e670204357d650404357d690108357d6a010a357d6b0304357d740304357d77020a357d790404357c7d0604357c77010a357c6a010a357c690604357b630704357b780704357a7f0604357a670604357962020a357964030435797b030435797e020a357880020435787e020a35787c02043578660204357864010a357863010835786202043577610304357764020a35777c020a35777e030435768004043576640404357560050435757d050435748105043574640504357360040435737e040435728104043572630404357160040a35717e040a357081040a357063040a356f600404356f7e0404356e810404356e630404356d600504356d7d0504356c810504356c640504356b610404356b7d0404356a800304356a7d020a356a65020a356a6303043569610204356963020a356965020435697b020435697d010835697e010a35697f020435687f020a35687d03043568660304356863020a356762060435677a060435667e07043566690704356564060435656a010a356577010a356578060435647c0404356478020a356476030435646d030435646a020a35646804043563660204356368020a35636a0604356370020a35637206043563780108356379010a35637a020435627a0104356279010a3562780704356271020a35626f0704356268010a35626701043561690704356170020a35617207043560750404356071020a35606f0404366373020d366371020b36636f020d36646b050d366470020b366472050d366578010d3665770108366576050d366571020b36656f050d36656a0108366569010d366668020d36666a020b36666c040d366670020b366672040d3666760108366677010b366678020d36677a040d366776010b366775040d3667710108366770010b36676f040d36676b010b36676a040d366866050d36686b020b36686d030d366870020b366872030d366875020b366877050d36697c070d366975020b366973020d36696f020d36696d020b36696b070d366a650108366a66010b366a67050d366a6c010b366a75010b366a76050d366a7b020b366b7d020d366b7b0108366b7a020b366b78030d366b6b030d366b68030b366b65020d366c64040d366c68030b366c77030b366c7a040d366d7d050d366d78010b366d69010b366d68050d366e63070d366e78070d366f7e070d366f69070d367063060b367079010b36707a010836707b040b36717e060b367168010b3671670108367166040b367263070d367278070d36737e070d367369070d367464050d367469010b367478010b367479050d36757d040d367579030b36756a030b367567040d",
 "367664020d3676660108367667020b367669030d367676030d367679030b36767c020d36777c010836777b010b36777a050d367775010b36776c010b36776b050d367766010b3677650108367865070d36786c020b36786e020d367872020d367874020b367876070d36797b050d367976020b367974030d367971020b36796f030d36796c020b36796a050d367a67040d367a6b010b367a6c040d367a700108367a71010b367a72040d367a76010b367a77040d367b79020d367b77020b367b75040d367b71020b367b6f040d367b6b0108367b6a010b367b69020d367c69010d367c6a010b367c6b050d367c70020b367c72050d367c770108367c78010d367d76050d367d71020b367d6f050d367e6e020d367e70020b367e72020d377970010b3779710108377874020b3778720108377871050b37776b080b3777730108377774030b377677030b3776740108377673080b37766b010837766a010b37756a020b37756c010837756d080b3775750108377576020b377478020b3774760108377475080b37746d010837746c040b377369050b37736e010837736f080b3773770108377378010b37727801083772770f0b377168110b3771790108377079110b3770680108376f690108376f6a0f0b376e78050b376e730108376e72080b376e6a0108376e69010b376d69020b376d6b0108376d6c080b376d740108376d75040b376c77020b376c750108376c74080b376c6c0108376c6b020b376b6a030b376b6d0108376b6e080b376b760108376b77010b376a76080b376a6e0108376a6d030b37696d020b37696f0108376970050b376871010b3768700108386f720108386f71030b38706f040b387172040b38726f0108387270030b397170020839707102083a6f71020d3a706f040d3a7172040d3a7270020d3b7271020d3b716f040d3b7072040d3b6f70020d3c6f71020d3c706f040d3c7172040d3c7270020d3d7271020d3d716f040d3d7072040d3d6f70020d3e6f71020d3e706f040d3e7172040d3e7270020d3f727102083f716f04083f707204083f6f700208",
 })}
-
 end)()
 local A={...};local cmd=A[1]or"help";local base="luna_group_worker_state"
 local S=C.load(base)
@@ -525,7 +659,7 @@ local function request(kind,msg,nonblocking)
   sleep(1)
  until false
 end
-local function partition(vec)
+local function partition(vec,balanceFrom)
  assert(type(vec)=="table"and #vec==8 and vec[S.index]==S.oldDone,"Original saved progress vector mismatch")
  local ranges={};for i=1,8 do local a,b=F.range(8,i);ranges[i]={a=a,b=b}end
  local lookup={};for i,j in ipairs(G.jobs)do lookup[j.rx..":"..j.rz..":"..j.wave]=i end
@@ -545,17 +679,24 @@ local function partition(vec)
     for i,r in ipairs(ranges)do if xx>=r.a and xx<=r.b then old=i;break end end
     assert(old);oldCounter[old]=oldCounter[old]+1
     local wx,wz=O.x+xx,O.z+z;local rx,rz=math.floor((wx-bx)/48),math.floor((wz-bz)/48)
-    if math.floor((wx-bx-rx*48)/6)+1==S.index then
-     local regKey=rx..":"..rz;local r=reg[regKey]
+    do
+     local px,pz=wx-bx-rx*48,wz-bz-rz*48
+     local strip=math.floor(px/6)+1
+     local regionKey=rx..":"..rz
+     local regKey=regionKey..":"..strip;local r=reg[regKey]
      if not r then r={wave=1,need={},slots=0};reg[regKey]=r end
      local prev=r.need[k]or 0;local inc=math.ceil((prev+1)/64)-math.ceil(prev/64)
      if r.slots+inc>15 then r.wave=r.wave+1;r.need={};r.slots=0;prev=0;inc=1 end
      r.need[k]=prev+1;r.slots=r.slots+inc
-     local id=assert(lookup[regKey..":"..r.wave],"Missing generated job");local plan=plans[id]
+     local id=assert(lookup[regionKey..":"..r.wave],"Missing generated job")
+     local targetJob,owner=G.route(id,px,pz,balanceFrom)
+     if owner==S.index then
+     local plan=plans[targetJob]
      plan.base=(plan.base or 0)+1
      if oldCounter[old]>vec[old]then
       plan.runs[#plan.runs+1]=("%02x%02x%02x%02x"):format(y,z,xx,k)
       plan.need[k]=(plan.need[k]or 0)+1;plan.n=plan.n+1
+     end
      end
     end
    end
@@ -564,7 +705,7 @@ local function partition(vec)
  end
  assert(global==B.total and hash==B.checksum,"Blueprint checksum incorrect")
  for i,n in ipairs(vec)do assert(n<=oldCounter[i],"Old cursor exceeds sector")end
- for i,q in ipairs(plans)do assert((q.base or 0)==G.jobs[i].counts[S.index],"Wave count mismatch");q.runs=table.concat(q.runs)end
+ for i,q in ipairs(plans)do assert((q.base or 0)==G.count(i,S.index,balanceFrom),"Wave count mismatch");q.runs=table.concat(q.runs)end
  jobs=plans;oldVector=vec
 end
 local function block(job,i)
@@ -573,8 +714,14 @@ local function block(job,i)
 end
 local function target(job)
  local q=jobs[job];if q.n>0 then local x,y,z=block(q,1);return x,y,z end
- local a,b,c,d=G.strip(O,job,S.index)
- return math.floor((a+b)/2),O.y+64,math.floor((c+d)/2)
+ -- No blocks: stay in this worker's separate flight lane rather
+ -- than descending into a helper's work rectangle.
+ if not S.balanceFrom or job<S.balanceFrom then
+  local a,b,c,d=G.strip(O,job,S.index)
+  return math.floor((a+b)/2),O.y+64,math.floor((c+d)/2)
+ end
+ local f=G.formation(O,job,S.index)
+ return f.x,flight,f.z
 end
 local function getSlot(k)
  for i=1,15 do if match(turtle.getItemDetail(i),B.palette[k])then return i end end
@@ -614,7 +761,11 @@ local function cost(job)
  local form=G.formation(O,job,S.index)
  n=n+2*(math.abs(form.x-park.x)+math.abs(form.z-park.z)+math.abs(flight-park.y))+4*(48+64)
  local last
- for i=1,q.n do local x,y,z=block(q,i);if last then n=n+math.abs(x-last.x)+math.abs(y-last.y)+math.abs(z-last.z)end;last={x=x,y=y,z=z}end
+ for i=1,q.n do local x,y,z=block(q,i);if last then
+  local mode=G.routeMode(O,job,S.balanceFrom,last.x,last.z,x,z)
+  local dy=mode==3 and(math.abs(flight-last.y)+math.abs(flight-y))or math.abs(y-last.y)
+  n=n+math.abs(x-last.x)+dy+math.abs(z-last.z)
+ end;last={x=x,y=y,z=z}end
  return n
 end
 local function loadPhase(cleanup)
@@ -670,11 +821,23 @@ local function doPhase(p)
  elseif kind=="DOWN"then local x,y,z=target(job);assert(P.x==x and P.z==z,"Not above assigned column");vertical(y);checkGPS()
  elseif kind=="PARK"then assert(P.x==park.x and P.z==park.z,"Not above park");vertical(park.y);checkGPS()
  elseif kind=="BUILD"then
-  local q=jobs[job];local lo,hi,zlo,zhi=G.strip(O,job,S.index)
+  local q=jobs[job];if q.n==0 then return end
+  local lo,hi,zlo,zhi=G.area(O,job,S.index,S.balanceFrom)
+  assert(lo,"Missing work rectangle")
   while S.cursor<q.n do
-   guard();local x,y,z,k=block(q,S.cursor+1);assert(x>=lo and x<=hi and z>=zlo and z<=zhi,"Sector coordinate outside 3x3 region")
-   assert(P.x>=lo and P.x<=hi,"Worker outside its strip")
-   if P.y<y then vertical(y);horiz(x,z)else horiz(x,z);vertical(y)end
+   guard();local x,y,z,k=block(q,S.cursor+1);assert(x>=lo and x<=hi and z>=zlo and z<=zhi,"Coordinate outside assigned chunk rectangle")
+   assert(P.x>=lo and P.x<=hi and P.z>=zlo and P.z<=zhi,"Worker outside assigned rectangle")
+   local mode=G.routeMode(O,job,S.balanceFrom,P.x,P.z,x,z)
+   if mode==3 then
+    -- All other workers are in disjoint rectangles or their own flight lane.
+    -- Fly over completed borrowed columns without digging.
+    vertical(flight);horiz(x,z);vertical(y)
+   else
+    local function route()
+     if mode==2 then horiz(P.x,z)end;horiz(x,z)
+    end
+    if P.y<y then vertical(y);route()else route();vertical(y)end
+   end
    local ok,b=turtle.inspectDown()
    if ok then assert(match(b,B.palette[k]),"Unexpected block at "..C.pos({x=x,y=y-1,z=z}))
    else
@@ -736,11 +899,17 @@ local function loop()
   end
   if startSignal then blocked=false;startSignal=false end
   if not blocked then
-   local poll=request("poll",{parkCap=2},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1},true)
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="GO"and not pauseRequested then
     local worked,err=pcall(function()
-     if not jobs then partition(poll.oldDone)end
+     local from=poll.balanceFrom
+     assert(not S.balanceFrom or S.balanceFrom==from,"Work allocation changed; do not roll back host")
+     if from and not S.balanceFrom then
+      assert(S.job<from or S.job==0,"Cannot change an already started wave")
+      S.balanceFrom=from;save("READY","Helper allocation saved",true)
+     end
+     if not jobs then partition(poll.oldDone,S.balanceFrom)end
      assert(poll.serial>=S.serial,"Host phase moved backwards")
      if poll.serial>S.serial then
       assert(S.stageDone,"Previous phase was not committed")
@@ -749,7 +918,7 @@ local function loop()
      end
      if not S.stageDone then
       if not heading then calibrate()end
-      S.status=poll.phase;S.detail="Group wave "..poll.job;send(true)
+      S.status=poll.phase;local q=jobs[poll.job];S.detail="Wave "..poll.job..(q and(" | "..q.n.." blocks")or"");send(true)
       doPhase(poll);S.stageDone=true;save("SYNC WAIT","Phase complete; waiting for group",true)
      end
      assert(request("ack",{serial=S.serial,done=S.done}).status=="OK")
