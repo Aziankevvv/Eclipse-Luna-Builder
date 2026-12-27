@@ -224,8 +224,9 @@ function F.range(n,i)
  assert(bounds[n] and i>=1 and i<=n and i==math.floor(i),"Invalid sector")
  return bounds[n][i],bounds[n][i+1]-1
 end
-function F.park(o,n,i)
+function F.park(o,n,i,anchor)
  local a,b=F.range(n,i)
+ if anchor then return {x=anchor.x+2*((i-1)%2),y=anchor.y,z=anchor.z+2*math.floor((i-1)/2)}end
  return {x=o.x+math.floor((a+b)/2),y=o.y+64,z=o.z-2}
 end
 -- Extract disjoint x sectors, excluding the exact already committed global
@@ -285,6 +286,7 @@ local S=C.load(base)
 local function help()
  print("luna_fleet_host setup PREFIX ID1 ID2 ... ID8")
  print("luna_fleet_host positions | stores | run | status")
+ print("luna_fleet_host parkbase X Y Z (before first start)")
  print("Dashboard S=start all P=pause all R=refresh.")
  print("Never release a lease manually while its Turtle is away.")
 end
@@ -308,8 +310,22 @@ end
 assert(S,"Run fleet setup first")
 local function indexOf(id)for i,n in ipairs(S.ids)do if id==n then return i end end end
 local function positions()
- for i,id in ipairs(S.ids)do local a,b=F.range(S.count,i);print(("%d: ID %d | X %d-%d"):format(i,id,S.origin.x+a,S.origin.x+b));print("  Park "..C.pos(F.park(S.origin,S.count,i)))end
+ for i,id in ipairs(S.ids)do local a,b=F.range(S.count,i);print(("%d: ID %d | X %d-%d"):format(i,id,S.origin.x+a,S.origin.x+b));print("  Park "..C.pos(F.park(S.origin,S.count,i,S.parkBase)))end
  print("Shared dock "..C.pos(S.dock))
+end
+if cmd=="parkbase"then
+ assert(not S.lease and not next(S.lastReleased),"Do not change parks after fleet transit has begun")
+ for _,p in pairs(S.reports)do assert(p.done==0 and (p.status=="READY"or p.status=="PAUSED"),"Fleet has already begun construction")end
+ local x,y,z=C.integer(A[2]),C.integer(A[3]),C.integer(A[4])
+ assert(x and y and z,"Usage: luna_fleet_host parkbase X Y Z")
+ local anchor={x=x,y=y,z=z}
+ for i=1,S.count do
+  local p=F.park(S.origin,S.count,i,anchor)
+  assert(p.x<=S.origin.x-2 and p.y>=1 and p.y<=S.origin.y+64,"Compact parks must be west of build and below flight plane")
+  assert(p.x~=S.dock.x or p.z~=S.dock.z,"Park intersects the dock's vertical flight column")
+ end
+ S.parkBase=anchor;S.reports={};C.save(base,S);C.save(base,S)
+ positions();return
 end
 if cmd=="positions"then positions();return end
 if cmd=="status"then print(textutils.serialize(S));return end
@@ -325,8 +341,13 @@ local function removeQueue(id)
 end
 local function onMessage(id,m)
  local idx=indexOf(id);if not idx or type(m)~="table"then return end
+ if S.parkBase and m.kind~="config"then
+  local p=F.park(S.origin,S.count,idx,S.parkBase)
+  local q=m.park
+  assert(type(q)=="table"and q.x==p.x and q.y==p.y and q.z==p.z,"Turtle must setup or repark at its new position")
+ end
  if m.kind=="config"then
-  reply(id,{kind="config_reply",index=idx,count=S.count,prefix=S.prefix,origin=S.origin,dock=S.dock,park=F.park(S.origin,S.count,idx)})
+  reply(id,{kind="config_reply",index=idx,count=S.count,prefix=S.prefix,origin=S.origin,dock=S.dock,park=F.park(S.origin,S.count,idx,S.parkBase)})
   return
  elseif m.kind=="status"then
   if type(m.done)=="number"and type(m.total)=="number"and m.done>=0 and m.done<=m.total and m.prefix==S.prefix and m.index==idx then

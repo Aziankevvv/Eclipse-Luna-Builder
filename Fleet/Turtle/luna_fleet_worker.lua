@@ -69,8 +69,9 @@ function F.range(n,i)
  assert(bounds[n] and i>=1 and i<=n and i==math.floor(i),"Invalid sector")
  return bounds[n][i],bounds[n][i+1]-1
 end
-function F.park(o,n,i)
+function F.park(o,n,i,anchor)
  local a,b=F.range(n,i)
+ if anchor then return {x=anchor.x+2*((i-1)%2),y=anchor.y,z=anchor.z+2*math.floor((i-1)/2)}end
  return {x=o.x+math.floor((a+b)/2),y=o.y+64,z=o.z-2}
 end
 -- Extract disjoint x sectors, excluding the exact already committed global
@@ -262,7 +263,7 @@ local function verifyBlueprint()
 end
 local S=C.load(base)
 local function help()
- print("luna_fleet_worker setup HOST_ID")
+ print("luna_fleet_worker setup HOST_ID | repark HOST_ID")
  print("luna_fleet_worker run | auto | status | stock")
  print("Host sends Start / Pause. Never move a running Turtle.")
 end
@@ -282,8 +283,9 @@ local function locate()
  return {x=round(x),y=round(y),z=round(z)}
 end
 local function eq(p,q) return p and q and p.x==q.x and p.y==q.y and p.z==q.z end
-if cmd=="setup" then
- assert(not S,"Existing sector: do not overwrite progress")
+if cmd=="setup" or cmd=="repark"then
+ if cmd=="setup"then assert(not S,"Existing sector: do not overwrite progress")
+ else assert(S and not S.active and S.done==0 and not S.trip and not S.tripSerial,"Repark only before first construction/transit")end
  verifyBlueprint()
  local host=C.integer(A[2]);assert(host and host>=0,"Usage: luna_fleet_worker setup HOST_ID")
  local cfg
@@ -299,7 +301,10 @@ if cmd=="setup" then
  for i=1,16 do assert(turtle.getItemCount(i)==0,"Empty all 16 Turtle slots first")end
  local f=turtle.getFuelLevel();local reach=math.abs(p.x-cfg.dock.x)+math.abs(p.z-cfg.dock.z)+math.abs(p.y-(cfg.origin.y+66))+math.abs(cfg.dock.y-(cfg.origin.y+66))
  assert(f=="unlimited"or f>=reach+10,"Give Turtle a coal block of starting fuel")
- S={seq=0,id=B.id,host=host,index=cfg.index,count=cfg.count,prefix=cfg.prefix,origin=cfg.origin,start=cfg.dock,park=cfg.park,pos=p,r=1,off=0,done=0,status="READY",active=false}
+ if cmd=="repark"then
+  assert(S.host==host and S.index==cfg.index and S.count==cfg.count and S.prefix==cfg.prefix and eq(S.origin,cfg.origin)and eq(S.start,cfg.dock),"Existing sector identity changed")
+  S.park=cfg.park;S.pos=p;S.status="READY";S.detail=nil
+ else S={seq=0,id=B.id,host=host,index=cfg.index,count=cfg.count,prefix=cfg.prefix,origin=cfg.origin,start=cfg.dock,park=cfg.park,pos=p,r=1,off=0,done=0,status="READY",active=false} end
  C.save(base,S);C.save(base,S);print("Sector "..S.index.." configured. Park "..C.pos(p));return
 end
 assert(cmd=="run" or cmd=="auto","Unknown command")
@@ -321,7 +326,7 @@ local pauseRequested=false
 local operating=false
 local function send(force)
  if force or os.clock()-lastReport>=1 then
-  rednet.send(S.host,{kind="status",index=S.index,prefix=S.prefix,id=S.id,origin=O,start=S.start,pos=P or S.pos,last=S.last,r=S.r,off=S.off,done=S.done,total=B.total,status=S.status,active=S.active,detail=S.detail,fuel=turtle.getFuelLevel(),seq=S.seq},C.proto)
+  rednet.send(S.host,{kind="status",park=S.park,index=S.index,prefix=S.prefix,id=S.id,origin=O,start=S.start,pos=P or S.pos,last=S.last,r=S.r,off=S.off,done=S.done,total=B.total,status=S.status,active=S.active,detail=S.detail,fuel=turtle.getFuelLevel(),seq=S.seq},C.proto)
   lastReport=os.clock()
  end
 end
@@ -341,8 +346,10 @@ local function calibrate()
  P=locate()
  -- GPS, not the saved movement counter, is authoritative after a restart.
  local inSector=P.x>=lo and P.x<=hi and P.y<=O.y+B.h and P.y>=O.y+1 and P.z>=O.z-2 and P.z<=O.z+B.l
- local inTransit=S.trip and P.x>=dockX-1 and P.x<=O.x+B.w and P.z>=math.min(O.z-2,fuelZ)-1 and P.z<=math.max(O.z+B.l,fuelZ)+1 and P.y>=math.min(dockY,O.y+1) and P.y<=flightY
- assert(inSector or inTransit,"Turtle outside sector or leased corridor")
+ local park=S.park
+ local inPark=P.y==park.y and math.abs(P.x-park.x)+math.abs(P.z-park.z)<=1
+ local inTransit=S.trip and P.x>=math.min(dockX,park.x)-1 and P.x<=math.max(O.x+B.w,park.x)+1 and P.z>=math.min(O.z-2,fuelZ,park.z)-1 and P.z<=math.max(O.z+B.l,fuelZ,park.z)+1 and P.y>=math.min(dockY,O.y+1,park.y) and P.y<=flightY
+ assert(inSector or inPark or inTransit,"Turtle outside sector or leased corridor")
  assert(fuel()>=2,"Refuel Turtle manually before resuming")
  for i=1,4 do
   guard()
@@ -485,7 +492,7 @@ local function rpc(kind,status)
  local serial=S.trip.serial;local rk=kind.."_reply"
  repeat
   guard();replies[rk]=nil
-  rednet.send(S.host,{kind=kind,id=S.id,serial=serial,need=kind=="supply"and S.trip.need or nil},C.proto)
+  rednet.send(S.host,{kind=kind,park=S.park,id=S.id,serial=serial,need=kind=="supply"and S.trip.need or nil},C.proto)
   local deadline=os.clock()+4
   repeat guard();if replies[rk]then break end;sleep(.2)until os.clock()>=deadline
   local m=replies[rk]

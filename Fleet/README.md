@@ -30,9 +30,20 @@ luna_fleet_host setup 526 ID1 ID2 ID3 ID4 ID5 ID6 ID7 ID8
 luna_fleet_host positions
 ```
 
-The program rejects migration unless the old host's saved report says DOCKED with that exact count. It automatically imports the origin, original dock location, peripheral name and source rules. The eight sectors cover the remaining blueprint, excluding the saved prefix. Their widths are automatically balanced by block count.
+The program rejects migration unless the old host's saved report says DOCKED with that exact count.
 
-Place each Turtle at the exact GPS parking coordinate listed for its ID. Give each Turtle a coal block manually using `refuel 1` and empty its 16 inventory slots afterwards. Parking coordinates are outside the build at Z = origin Z - 2, at Y = origin Y + 64; leave these positions and the entire flight plane (origin Y + 66) clear. The Turtle can fly autonomously from there.
+### Optional: compact parks near a chunk loader
+
+Before any fleet worker begins a transit or construction, place all parking positions in a compact 2×4 grid with two-block spacing. The following anchor is suitable for the example loader at 2150 223 6198 and puts all eight parks inside its chunk:
+
+```text
+luna_fleet_host parkbase 2146 224 6192
+luna_fleet_host positions
+```
+
+All park positions must be west of the construction volume and no park may overlap the shared dock column. Keep their upward route to the transit plane clear. If a worker was already configured in an old position but has not started building or transit, stop it, label it before moving, place it at its new position, update its program, and run `luna_fleet_worker repark 6945` instead of setup. The host refuses access to an outdated parking assignment. It automatically imports the origin, original dock location, peripheral name and source rules. The eight sectors cover the remaining blueprint, excluding the saved prefix. Their widths are automatically balanced by block count.
+
+Place each Turtle at the exact GPS parking coordinate listed for its ID. Give each Turtle a coal block manually using `refuel 1` and empty its 16 inventory slots afterwards. Default parking coordinates are outside the build at Z = origin Z - 2, at Y = origin Y + 64. If using compact parks, follow the coordinates returned by the host instead. Leave these positions and the entire flight plane (origin Y + 66) clear. The Turtle can fly autonomously from there.
 
 Install on **each** Turtle:
 
