@@ -835,7 +835,7 @@ end
 -- Each park row owns a separate altitude and odd-X corridor, outside
 -- the even-X park columns. Dock descent is vertical at Z+8 only.
 local function localRoute(inbound)
- local aisleX=S.dock.x-1+2*(D.slot-1)
+ local aisleX=D.layout==8 and (D.slot<=4 and S.dock.x-1 or S.dock.x+13) or S.dock.x-1+2*(D.slot-1)
  local aisleZ=S.dock.z-1
  vertical(dockFlight);checkGPS()
  if inbound then
@@ -1028,18 +1028,32 @@ local function loadPhase(cleanup)
  if S.load.phase=="RELEASE"then
   assert(request("release",{serial=S.serial}).status=="OK");S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","At group park",true);return
  end
- local grant=request("lease",{serial=S.serial,dockCap=1})
+ local grant=request("lease",{serial=S.serial,dockCap=2})
  assert(grant.status=="GRANTED")
  if grant.dock then
   local d=grant.dock
-  assert(d.slot and d.slot>=1 and d.slot<=4 and d.x==S.dock.x-d.slot+1 and d.y==S.dock.y and d.z==S.dock.z,"Invalid four-dock assignment")
-  assert(not S.load.dock or (eq(S.load.dock,d)and S.load.dock.slot==d.slot),"Dock changed during pickup")
-  if not S.load.dock then S.load.dock={x=d.x,y=d.y,z=d.z,slot=d.slot};save("WAITING DOCK","Dock "..d.slot.." assigned",true)end
+  assert(d.slot and d.slot>=1 and d.slot<=(d.layout==8 and 8 or 4) and d.x==S.dock.x+(d.slot<=4 and 1-d.slot or d.slot-4) and d.y==S.dock.y and d.z==S.dock.z,"Invalid dock assignment")
+  if d.layout==8 then assert((park.x>=S.dock.x+6)==(d.slot>=5)and (park.z-(S.dock.z-8))/2+1==(d.slot<=4 and d.slot or d.slot-4),"Wrong eight-dock route")end
+  assert(not S.load.dock or (eq(S.load.dock,d)and S.load.dock.slot==d.slot and S.load.dock.layout==d.layout),"Dock changed during pickup")
+  if not S.load.dock then S.load.dock={x=d.x,y=d.y,z=d.z,slot=d.slot,layout=d.layout};save("WAITING DOCK","Dock "..d.slot.." assigned",true)end
   useDock(S.load.dock)
  else assert(not S.load.dock,"Host downgraded during dock trip");useDock(nil)end
  if S.load.phase=="IN"then
   local reach=(D.slot and 32 or 0)+math.abs(P.y-dockFlight)+math.abs(D.y-dockFlight)+math.abs(P.x-D.x)+math.abs(P.z-D.z)
   assert(fuel()>=reach,"Insufficient fuel to reach dock")
+  if grant.pipeline and not cleanup and eq(P,park) and not next(counts())then
+   local need=cloneNeed(jobs[S.job].need);local required=cost(S.job)
+   if fuel()~=math.huge then
+    local target=math.min(turtle.getFuelLimit(),math.max(6000,required+500))
+    local n=math.max(0,math.ceil((target-fuel()+reach)/800));assert(n<=64,"Wave fuel exceeds one stack")
+    if n>0 then need[17]=n end
+   end
+   if next(need)then
+    S.load.need=need;S.load.cost=required;S.load.phase="PICKUP";S.load.prefetch=true
+    save("REFILLING","FastPipeline: preparing dock in flight",true)
+   end
+  end
+  if S.load.phase=="IN"then
   travelDock();burn();returnItems()
   local need=cleanup and{}or cloneNeed(jobs[S.job].need)
   local required=cost(cleanup and nil or S.job)
@@ -1049,8 +1063,13 @@ local function loadPhase(cleanup)
    if n>0 then need[17]=n end
   end
   S.load.need=need;S.load.cost=required;S.load.phase=next(need)and"PICKUP"or"OUT";save("REFILLING","Dock manifest saved",true)
+  end
  end
- if S.load.phase=="PICKUP"then travelDock();collect();S.load.phase="OUT";save("LOADED","Material collected",true)end
+ if S.load.phase=="PICKUP"then
+  -- Send only a durable exact manifest. The host can stage it as we fly;
+  -- a dropped message falls back to the regular supply request on arrival.
+  if S.load.prefetch and not eq(P,D)then rednet.send(S.host,{kind="preload",serial=S.serial,need=S.load.need,dockCap=2},C.proto)end
+  travelDock();collect();S.load.phase="OUT";save("LOADED","Material collected",true)end
  if S.load.phase=="OUT"then
   burn()
   if not S.load.departed then
@@ -1136,7 +1155,7 @@ if cmd=="recover"then
  local ok,b=turtle.inspectDown();assert(ok and b and(b.name=="minecraft:chest"or b.name=="minecraft:trapped_chest"or b.name=="ironchest:iron_chest"or b.name=="ironchest:crystal"),"Dock chest missing")
  local function direct(kind,want)
   for attempt=1,5 do
-   rednet.send(S.host,{kind=kind,serial=S.serial,need=S.load.need,dockCap=1},C.proto)
+   rednet.send(S.host,{kind=kind,serial=S.serial,need=S.load.need,dockCap=2},C.proto)
    local deadline=os.clock()+4
    while os.clock()<deadline do
     local id,m=rednet.receive(C.proto,math.max(0,deadline-os.clock()))
@@ -1193,7 +1212,7 @@ local function loop()
   do
    -- Keep polling even after a genuine failure. Only a *new* start
    -- revision clears the failure; repeated GO at the same revision does not.
-   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=25,rowCap=1,dockCap=1},true)
+   local poll=request("poll",{parkCap=2,balanceCap=1,controlCap=1,fleetCap=25,rowCap=1,dockCap=2},true)
    if startSignal then blocked=false;retryAt=nil;startSignal=false end
    if poll and poll.status=="COMPLETE"then save("COMPLETE","Group parked; construction finished",true);return end
    if poll and poll.status=="GO"and not pauseRequested and blocked and retryAt and os.clock()>=retryAt then

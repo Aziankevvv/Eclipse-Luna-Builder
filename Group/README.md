@@ -324,3 +324,59 @@ using its saved schedule; the next LOAD switches automatically to direct
 flight. If the upgrade occurs during LOAD, the current wave may switch
 immediately because its loading manifests are unchanged. Never delete
 checkpoints or downgrade an already-started wave's schedule.
+
+## Eight loading docks + FastPipeline
+
+This upgrade extends the existing four-dock depot without moving the original
+chests or parking spots. All eight independent Crystal Chests use the same
+wired inventory network; the two existing depot chunks must stay loaded.
+
+| Dock | Chest X Y Z (example depot) |
+| --- | --- |
+| 1 | 2146 160 6200 |
+| 2 | 2145 160 6200 |
+| 3 | 2144 160 6200 |
+| 4 | 2143 160 6200 |
+| 5 | 2147 160 6200 |
+| 6 | 2148 160 6200 |
+| 7 | 2149 160 6200 |
+| 8 | 2150 160 6200 |
+
+The new access routes divide each park row into two groups: three workers on
+the west side use docks 1–4, and three or four on the east use docks 5–8.
+Approach altitudes differ per dock (Y168–175 for the Y166 parks). The outer
+odd-X corridors (X2145 and X2159) and the shared Z6199 approach boundary
+must remain clear, as must every park and dock column. This keeps vertical
+movement out of the other group's horizontal path.
+
+1. Press D while constructing or traveling and wait until all workers are
+   parked at the paused **next LOAD**, with no partially committed manifest.
+2. Exit the host program, install the latest host under its existing filename,
+   and run `luna_fleet_host updateworkers`. Wait for all 25 acknowledgements
+   and worker restarts. Keep the saved states and startup programs.
+3. On the host, register the additional chests in **eastward** order (X2147,
+   2148, 2149, 2150). Example:
+
+       luna_fleet_host adddocks minecraft:ironchest_crystal_775 minecraft:ironchest_crystal_776 minecraft:ironchest_crystal_777 minecraft:ironchest_crystal_778
+
+   Verify with `luna_fleet_host docks`. The original four names are retained.
+   This command refuses duplicate or unavailable inventories and partial LOAD
+   states. The operator must match names to physical coordinates.
+4. Run `luna_fleet_host run` and press S. The pocket remote can stay unchanged.
+   Direct flight remains enabled.
+
+FastPipeline is enabled automatically with eight docks. An empty worker saves
+its exact material and conservative fuel manifest before departing the park,
+and sends a preloading request. The host can stage the batch while the worker
+flies to its reserved chest. Nonempty workers first return their remaining
+cargo, then load normally. A lost preload message falls back to the normal
+supply request on arrival. The host remembers the last successful resource
+inventory for each item and rechecks its actual contents before using it again;
+if it has run out, the full registered inventory network is searched.
+
+Each chest keeps a separate durable lease and manifest. Physical pickup
+counts are checked, including after a restart. Another worker cannot use an
+active chest's staged or returned items, and uncertain preloading transfers
+stop for manual recovery instead of blindly repeating. Inventory transfers
+are serialized by the host; physical loading and travel can overlap for eight
+workers. Do not edit the chest contents or saved state files while loading.
