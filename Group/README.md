@@ -116,3 +116,87 @@ can install it without the legacy line-ending readback failure. Future updates
 use binary file reads and writes with exact length and checksum verification.
 If an earlier update left a staging file, retry the same host updateworkers
 command; the updater replaces only its own staging file. Keep all checkpoints.
+
+
+## Expand an existing eight-worker build to twenty-five
+
+The original 57 wave numbers, checkpoint format, shared chest, GPS network and
+completed blocks remain intact. Each remaining balanced worker rectangle is
+divided into smaller disjoint rectangles for the expanded fleet. The plan uses
+only the chunks needed for the original work rectangles (normally 3×3, or
+3×4/4×3 for adjacent work). The maximum permitted working region is 5×5 chunks;
+the fleet does not deliberately fly farther just to fill that limit.
+
+1. Pause the existing host with P and exit its program with Ctrl+T. Replace
+   the host program using the existing filename, and update the eight existing
+   workers while still configured as eight:
+
+       delete luna_fleet_host.lua
+       wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Host/luna_group_host.lua luna_fleet_host.lua
+       luna_fleet_host updateworkers
+       luna_fleet_host run
+
+2. Use D (RETURN TO DEPOT) during a running wave. Wait until the fleet has
+   parked and the host is paused at the **next LOAD**, with no open dock lease.
+   If D was used during loading and the host paused at UP, resume with S and
+   request D once the convoy is flying. Expansion is refused during a partial
+   material load, relocation or unfinished wave. Do not delete any checkpoint
+   files or manually move the eight existing workers.
+
+3. Exit the paused host dashboard. Register seventeen distinct new computer IDs
+   in park order (or eight new IDs to expand to sixteen instead):
+
+       luna_fleet_host expand ID9 ID10 ID11 ID12 ID13 ID14 ID15 ID16 ID17 ID18 ID19 ID20 ID21 ID22 ID23 ID24 ID25
+       luna_fleet_host positions
+       luna_fleet_host run
+
+   The command prints each new park coordinate. Keep a single empty block
+   between neighboring depot positions. The next banks occupy X+4, X+8 and X+12
+   compared to the first bank; all parks must remain in the loaded depot chunk.
+   Existing positions are never rewritten.
+
+4. Place and fuel each new Advanced Turtle with an Ender Modem exactly at its
+   printed park position (one coal block provides starting fuel). Its inventory
+   must be empty after refueling. On each **new** Turtle:
+
+       wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Turtle/luna_group_worker.lua luna_group_worker.lua
+       luna_group_worker setup 6945 NEW
+       wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Turtle/startup.lua startup.lua
+       reboot
+
+   Only the new Turtles need this initial installation. The existing eight
+   retain their program aliases and startup files. Future `updateworkers`
+   calls update the entire fleet centrally.
+
+5. Update the Pocket Computer program once (the stored pairing is unchanged):
+
+       delete luna_remote.lua
+       wget https://raw.githubusercontent.com/Aziankevvv/Eclipse-Luna-Builder/main/Group/Remote/luna_group_remote.lua luna_remote.lua
+       luna_remote
+
+   Key 9 or the PAGE button switches between workers 1–8, 9–16, 17–24 and 25;
+   the keys 1–8 select a worker on the current page. Press S only after all
+   twenty-five are registered and visible.
+
+### Formation and automatic alignment
+
+Three eight-worker banks and one reserve worker occupy compact depot positions,
+with one empty block between neighboring Turtles. Each trailing bank starts
+only after every worker of its preceding bank has moved at least four blocks
+or completed the phase. The initial horizontal movement to and from the work
+region uses a similar live position gate. Later eight-block convoy barriers
+maintain the formation; the banks are offset by four blocks, and individual
+flight altitudes remain separate (up to Y251 with the example origin).
+
+Automatic ALIGN is enabled by default for the expanded fleet. At the arrival
+barrier, the host waits until all workers have reported recently for two
+seconds, then continues without pressing S. The user must still ensure the
+whole displayed region and travel route are server-loaded; the program cannot
+verify or load every Minecraft chunk independently. P cancels a pending automatic
+alignment. To disable automatic alignment, pause/exit the host and use
+`luna_fleet_host autoalign off` (or `on` to re-enable it).
+
+A helper with no remaining blocks stays safely at its depot park. The pure
+block-placement workload is better balanced across twenty-five workers, but
+physical movement limits and serial loading at the shared chest mean actual
+server speed will not necessarily triple.

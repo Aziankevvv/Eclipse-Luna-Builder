@@ -73,6 +73,7 @@ if cmd=="setup"then
 end
 assert(cmd=="run" and S,"Pair first using luna_group_remote setup HOST_ID CODE")
 local data,selected,pending,message,lastSeen,pendingSince=nil,0,nil,"Connecting...",-100,-100
+local page=1
 local request=0
 local function send(action)
  request=request+1
@@ -97,21 +98,21 @@ local function draw()
  row(2,"Host "..S.host.." "..(online and"CONNECTED"or"OFFLINE"),online and colors.lime or colors.red)
  if data then
   row(3,("%d/%d %.2f%%"):format(data.total,data.target,100*data.total/data.target),colors.lime)
-  local phase=data.waitingRegion and("LOAD "..tostring(data.nchunks or 9).." CHUNKS / S")or(data.depotRequested and"RETURN QUEUED"or(data.active and data.phase or"PAUSED "..data.phase))
-  row(4,("Wave %d/%d"):format(data.job,data.jobs),colors.cyan)
+  local phase=data.waitingRegion and(data.autoAlignPending and("AUTO ALIGN "..tostring(data.nchunks or 9).." CHUNKS")or("LOAD "..tostring(data.nchunks or 9).." CHUNKS / S"))or(data.depotRequested and"RETURN QUEUED"or(data.active and data.phase or"PAUSED "..data.phase))
+  row(4,("Wave %d/%d | %d/%d"):format(data.job,data.jobs,page,math.ceil(#(data.workers or{})/8)),colors.cyan)
   row(5,phase,colors.yellow)
   if data.cx then row(6,("Chunks X%d-%d Z%d-%d"):format(data.cx,data.cx2 or data.cx+2,data.cz,data.cz2 or data.cz+2),colors.lightGray)end
-  for i,p in ipairs(data.workers or{})do
-   local display=("%d %d %-10s %d"):format(i,p.id,p.status,p.done)
-   row(i+6,display, p.status=="BLOCKED"and colors.red or p.status=="OFFLINE"and colors.orange or colors.cyan,selected==i and colors.gray or colors.black)
-  end
+  for n=1,8 do local i=(page-1)*8+n;local p=data.workers and data.workers[i];if p then
+   local display=("%d %d %-10s %d"):format(n,p.id,p.status,p.done)
+   row(n+6,display, p.status=="BLOCKED"and colors.red or p.status=="OFFLINE"and colors.orange or colors.cyan,selected==i and colors.gray or colors.black)
+  end end
   local p=selected>0 and data.workers and data.workers[selected]
   if p then
    row(15,("ID %d | Fuel %s"):format(p.id,tostring(p.fuel or"-")),colors.yellow)
    row(16,"GPS "..C.pos(p.pos),colors.lightGray)
    local txt=tostring(p.detail or p.status);local y=17
    while#txt>0 and y<=h-2 do row(y,txt:sub(1,w),colors.orange);txt=txt:sub(w+1);y=y+1 end
-  else row(15,"Dock: "..tostring(data.dockID or"FREE"),colors.white);row(16,"Select worker: 1-8",colors.lightGray)end
+  else row(15,"Dock: "..tostring(data.dockID or"FREE"),colors.white);row(16,"1-8 details | 9 page",colors.lightGray)end
  end
  local q=math.floor(w/3)
  local function button(label,n)return(label..string.rep(" ",n)):sub(1,n)end
@@ -125,7 +126,7 @@ local function receive()
    data=m;lastSeen=os.clock()
    if pending and(m.lastNonce or 0)>=pending then pending=nil;message=m.result or"Command acknowledged"
    elseif m.result then message=m.result
-   elseif not pending and message~="Command not confirmed"then message="R refresh  0 overview"end
+   elseif not pending and message~="Command not confirmed"then message="R refresh | 9 page"end
    draw()
   end
  end
@@ -138,11 +139,13 @@ local function controls()
    if a=="s"or a=="p"or a=="d"then if not pending and os.clock()-lastSeen<8 then send(a=="s"and"start"or a=="p"and"pause"or"depot")else message="Wait for host connection"end
    elseif a=="r"then send("status")
    elseif a=="0"then selected=0
-   elseif tonumber(a)and tonumber(a)>=1 and tonumber(a)<=8 then selected=tonumber(a)end;draw()
+   elseif a=="9"then page=page%math.max(1,math.ceil(data and #(data.workers or{})/8 or 1))+1;selected=0
+   elseif tonumber(a)and tonumber(a)>=1 and tonumber(a)<=8 then selected=(page-1)*8+tonumber(a)end;draw()
   elseif e=="mouse_click"then
    local w,h=term.getSize()
    if y==h-1 and not pending and os.clock()-lastSeen<8 then local q=math.floor(w/3);send(x<=q and"start"or x<=2*q and"pause"or"depot")
-   elseif y>=7 and y<=14 then selected=y-6 end;draw()
+   elseif y==h then page=page%math.max(1,math.ceil(data and #(data.workers or{})/8 or 1))+1;selected=0
+   elseif y>=7 and y<=14 then selected=(page-1)*8+y-6 end;draw()
   end
  end
 end
