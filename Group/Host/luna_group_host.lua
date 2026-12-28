@@ -1683,6 +1683,24 @@ local function dockConfig(slot)
  return{pickup=d.pickup,sources=sources}
 end
 local function samePos(a,b)return a and b and a.x==b.x and a.y==b.y and a.z==b.z end
+local function freshParkGPS(id,idx,serial)
+ local r=S.reports[id]
+ return r and r.serial==serial and lastSeen[id]and os.clock()-lastSeen[id]<10 and samePos(r.pos,S.parks[idx])
+end
+-- Reconcile only an unfinished independent BUILD left by the old broken
+-- serializer. A parked worker may have saved LOAD after an acknowledgement
+-- that the host failed to save. A durable dock lease is also evidence that
+-- admission already happened. Never grant a new lease from a remote GPS,
+-- bypass a live flight reservation, or steal another worker's dock/lane.
+local function restoreEarlyPark(id,idx,serial,allowNew)
+ if not(S.active and earlyEnabled()and step().kind=="BUILD"and serial==S.serial and S.ready[id]~=nil and not S.acks[id])then return false end
+ if S.earlyFlights[id]then return false end
+ if S.earlyParked[id]==serial then return true end
+ local slot=dockSlot(id);local l=leaseFor(slot);local r=S.returnLeases[slot]
+ local existing=l and l.id==id and l.serial==serial or r and r.id==id and r.serial==serial and S.lastReleased[id]==serial
+ if not existing and not(allowNew and freshParkGPS(id,idx,serial))then return false end
+ S.earlyParked[id]=serial;persist();return true
+end
 local maxima={17160,16976,16926,16297,17479,16502,16844,16538}
 local function launchReady(idx,p)
  -- Unique heights and eight-block barriers make artificial departure
@@ -1983,16 +2001,18 @@ local function onMessage(id,m)
    end
    persist();result("OK","At depot");return
   else
-   assert(S.earlyParked[id]==serial and samePos(m.pos,park)and m.nextJob==S.job+1,"Refill must finish at assigned park")
+   assert(samePos(m.pos,park)and m.nextJob==S.job+1,"Refill must finish at assigned park")
    assert((S.lastReleased[id]or 0)==serial and S.lastReturned[id]==serial,"Refill still has dock lease")
+   if not restoreEarlyPark(id,idx,serial,true)then result("WAIT","Waiting for verified refill park GPS");return end
    S.earlyPrepared[id]=m.nextJob;persist();result("OK","Ready for next wave");return
   end
  end
  if m.kind=="skipload"then
   local p=step()
-  assert(S.fullFrom and S.job>G.legacyJobs and serial==S.serial and (p.kind=="LOAD"or p.kind=="CLEANUP"or earlyEnabled()and p.kind=="BUILD"and S.earlyParked[id]==serial),"Not a full-plan load phase")
+  assert(S.fullFrom and S.job>G.legacyJobs and serial==S.serial and (p.kind=="LOAD"or p.kind=="CLEANUP"or earlyEnabled()and p.kind=="BUILD"),"Not a full-plan load phase")
   if m.preloaded then assert(S.earlyPrepared[id]==S.job and (p.kind=="LOAD"or p.kind=="CLEANUP"),"No committed next-wave refill")end
   assert(S.active and S.ready[id]~=nil and samePos(m.pos,S.parks[idx]),"Empty task must stay at verified park")
+  if p.kind=="BUILD"and not restoreEarlyPark(id,idx,serial,true)then reply(id,{kind="skipload_reply",serial=serial,status="WAIT",detail="Waiting for verified park GPS"});return end
   local l=leaseFor(dockSlot(id));assert(not l or l.id~=id,"Worker already has a dock lease")
   for _,lease in pairs(S.returnLeases)do assert(lease.id~=id,"Worker has a return lane lease")end
   S.lastReleased[id]=serial;S.lastReturned[id]=serial;persist()
@@ -2032,6 +2052,10 @@ local function onMessage(id,m)
  assert(serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong dock phase")
  local p=step()
  local earlyLoad=earlyEnabled()and p.kind=="BUILD"and S.earlyParked[id]==serial and not S.earlyFlights[id]
+ if not earlyLoad and earlyEnabled()and p.kind=="BUILD"then
+  earlyLoad=restoreEarlyPark(id,idx,serial,m.kind=="lease")
+  if not earlyLoad and m.kind=="lease"then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Waiting for verified park GPS or saved dock lease"});return end
+ end
  assert(p.kind=="LOAD"or p.kind=="CLEANUP"or earlyLoad,"Dock closed during group flight/build")
  local slot=dockSlot(id);local d=dockInfo(slot);local lease=leaseFor(slot)
  if m.kind=="lease"then
@@ -2088,6 +2112,10 @@ local function onMessage(id,m)
   local slots,amount=M.makeManifest(m.need,palette)
   if not batch then batch={need=amount,status="PREP"};setBatch(slot,batch);persist()
   else assert(M.same(amount,batch.need),"Supply manifest changed")end
+  -- Old prefetched batches could record the serialization error after clearing
+  -- the stage but before any fill. Only that exact, now-fixed save error may
+  -- resume FILL; the inventory methods still verify every actual transfer.
+  if batch.error=="Cannot serialize table with recursive entries"and batch.status=="FILL"then batch.error=nil;persist()end
   if batch.error then error(batch.error,0)end
   if batch.status=="READY"then if not pre then reply(id,{kind="supply_reply",serial=serial,status="READY",counts=M.validateDock(M.list(d.pickup),slots,true)})end;return end
   local ok,missing,counts=pcall(function()
