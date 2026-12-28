@@ -670,3 +670,11 @@ The detours use bounded, physically checked movement only: no mining, no
 attacking, no resetting progress. If no free route is available, the worker
 waits and retries rather than forcing its way through. GPS, fuel and loaded
 chunks are still required. Update host and workers; the Pocket is unchanged.
+
+**Straight-route refinement:** ordinary clear depot routes keep their direct
+movement. After a real obstruction, the worker plans a short alternative
+in memory instead of physically exploring and backtracking. If the pickup
+or parking cell is occupied, it waits at the adjacent free cell and retries
+after five seconds. The detour checkpoint survives interruption; restarting
+the worker is not needed to retry. Once verified, the worker continues
+normally. No changes to the host routes, depot assignments or Pocket.

@@ -1105,43 +1105,80 @@ local function vertical(y)
  while P.y<y do move(turtle.up,0,1,0)end
  while P.y>y do move(turtle.down,0,-1,0)end
 end
--- Depot-only obstacle search. Explore actual free cells, prioritizing the
--- target; never dig/attack, and never reserve a route based on an assumed air block.
-local function depotSearch(goal,allowed)
+-- Plan on coordinates first, then move. A free route never involves
+-- physical search/backtracking. Unexpected occupancy excludes that cell
+-- for this attempt; occupied destinations wait in place, not at flight height.
+local function depotSearch(goal,allowed,yieldPickup)
  checkGPS()
- local function key(p)return p.x..":"..p.y..":"..p.z end
- local seen={};local budget=256
- local steps={{0,1,0},{0,-1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}}
+ local function key(p)return string.format("%d:%d:%d",p.x,p.y,p.z)end
  local function distance(p)return math.abs(p.x-goal.x)+math.abs(p.y-goal.y)+math.abs(p.z-goal.z)end
+ local steps={{0,1,0},{0,-1,0},{0,0,1},{0,0,-1},{1,0,0},{-1,0,0}}
+ local blocked={};local moves=distance(P)+12;local failures=0
  local function attempt(v)
   guard();assert(fuel()>0,"Fuel exhausted")
   local fn
   if v[2]==1 then fn=turtle.up elseif v[2]==-1 then fn=turtle.down
   else local d=v[1]==1 and 1 or v[1]==-1 and 3 or v[3]==1 and 2 or 4;face(d);fn=turtle.forward end
   if not fn()then return false end
-  P={x=P.x+v[1],y=P.y+v[2],z=P.z+v[3]};send(false);return true
+  P={x=P.x+v[1],y=P.y+v[2],z=P.z+v[3]};send(false);moves=moves-1;return true
  end
- local function walk()
-  guard();if eq(P,goal)then return true end
-  if budget<=0 then return false end
-  budget=budget-1;seen[key(P)]=true
-  local options={}
-  for _,v in ipairs(steps)do
-   local q={x=P.x+v[1],y=P.y+v[2],z=P.z+v[3]}
-   if allowed(q)and not seen[key(q)]then options[#options+1]={v=v,q=q,d=distance(q)}end
+ local function waitAt(detail)
+  checkGPS();save("WAITING DOCK",detail,true)
+  error("Depot path waiting: "..detail,0)
+ end
+ -- A* considers virtual cells only. Prefer lower estimated cost and then
+ -- the node closest to the destination; deterministic order on ties.
+ local function plan()
+  local initial={x=P.x,y=P.y,z=P.z,g=0};initial.f=distance(initial)
+  local open={initial};local best={[key(initial)]=0};local expanded=0
+  while #open>0 and expanded<4096 do
+   local bi=1
+   for i=2,#open do
+    local x,y=open[i],open[bi]
+    if x.f<y.f or x.f==y.f and x.g>y.g then bi=i end
+   end
+   local v=table.remove(open,bi)
+   if v.g==best[key(v)]then
+    expanded=expanded+1
+    if eq(v,goal)then
+     local path={}
+     while v.parent do path[#path+1]=v;v=v.parent end
+     return path
+    end
+    for _,d in ipairs(steps)do
+     local q={x=v.x+d[1],y=v.y+d[2],z=v.z+d[3],g=v.g+1,parent=v,delta=d}
+     local k=key(q)
+     if allowed(q)and not blocked[k]and q.g<=(moves or 0)and (not best[k]or q.g<best[k])then
+      q.f=q.g+distance(q);best[k]=q.g;open[#open+1]=q
+     end
+    end
+   end
   end
-  table.sort(options,function(a,b)return a.d<b.d end)
-  for _,o in ipairs(options)do
-   if not seen[key(o.q)]and attempt(o.v)then
-    if walk()then return true end
-    local v=o.v;assert(attempt({-v[1],-v[2],-v[3]}),"Movement blocked at "..C.pos(P)..": depot backtrack")
-   else seen[key(o.q)]=true end
-  end
-  return false
  end
  assert(allowed(P)and allowed(goal),"Depot detour outside reserved area")
- save("RETURNING","Searching alternative depot path",true)
- assert(walk(),"Movement blocked at "..C.pos(P)..": no free depot path; retrying")
+ if eq(P,goal)then return end
+ save("RETURNING","Checking short alternative depot path",true)
+ while not eq(P,goal)do
+  guard()
+  if moves<=0 or failures>=6 then waitAt("No short free route; retry in place")end
+  local path=plan()
+  if not path then waitAt("No short free route; retry in place")end
+  for i=#path,1,-1 do
+   local q=path[i]
+   if not attempt(q.delta)then
+    if eq(q,goal)then
+     -- Do not occupy the cell immediately above a pickup when the
+     -- lower worker needs to leave. Yield just one cell to the rear.
+     if yieldPickup and P.x==goal.x and P.z==goal.z and P.y==goal.y+1 then
+      local rear={x=P.x,y=P.y,z=P.z+1}
+      if allowed(rear)then attempt({0,0,1})end
+     end
+     waitAt("Destination occupied; waiting here")
+    end
+    blocked[key(q)]=true;failures=failures+1;break
+   end
+  end
+ end
  checkGPS();save("RETURNING","Alternative depot path verified",true)
 end
 local function lowDepotPark()
@@ -1153,67 +1190,65 @@ end
 local function parkDescent()
  local saved=S.parkDetour
  if not saved or saved.serial~=S.serial then
+  assert(P.x==park.x and P.z==park.z,"Park descent requires own column")
   local ok,err=pcall(vertical,park.y)
   if ok then return end
   if not tostring(err):find("Movement blocked at ",1,true)or not S.expand64From then error(err,0)end
-  if P.y<=park.y+1 then lowDepotPark();return end
-  assert(P.x==park.x and P.z==park.z,"Park detour requires own descent column")
-  saved={serial=S.serial,top=math.min(255,P.y+1)};S.parkDetour=saved
-  save("RETURNING","Parking column blocked; finding side route",true)
+  saved={serial=S.serial,top=math.min(255,P.y+1),low=P.y<=park.y+1}
+  S.parkDetour=saved;save("RETURNING","Parking column blocked; finding side route",true)
  end
- -- Only own column and the immediate, empty aisle on each side.
- -- The saved ceiling makes interrupted descent detours resumable.
- depotSearch(park,function(q)
-  return math.abs(q.x-park.x)+math.abs(q.z-park.z)<=1 and q.y>=park.y and q.y<=saved.top
- end)
+ if saved.low then lowDepotPark()
+ else
+  depotSearch(park,function(q)
+   return math.abs(q.x-park.x)+math.abs(q.z-park.z)<=1 and q.y>=park.y and q.y<=saved.top
+  end)
+ end
  S.parkDetour=nil;save("RETURNING","Parking detour complete",true)
 end
 local function dockExit()
- -- The rear of each chest is an isolated column, outside the shared
- -- aisle. Use it when the direct vertical exit is obstructed.
  local goal={x=D.x,y=returnFlight,z=D.z}
- if P.z==D.z-1 and P.y==returnFlight then return end
- local ok,err=pcall(function()
-  assert(P.x==D.x,"Wrong dock exit column")
-  if P.z~=D.z then horiz(D.x,D.z)end
-  vertical(returnFlight)
- end)
- if not ok then
-  if not tostring(err):find("Movement blocked at ",1,true)or not D.handoff then error(err,0)end
-  depotSearch(goal,function(q)return q.x==D.x and q.z>=D.z and q.z<=D.z+2 and q.y>=D.y and q.y<=returnFlight end)
+ if P.x==D.x and P.z==D.z-1 and P.y==returnFlight then S.dockOutDetour=nil;return end
+ local function finish()
+  checkGPS();local ok,why=pcall(horiz,D.x,D.z-1)
+  if not ok then
+   if tostring(why):find("Movement blocked at ",1,true)then
+    checkGPS();error("Depot path waiting: outbound exit occupied; waiting here",0)
+   end
+   error(why,0)
+  end
+  checkGPS();S.dockOutDetour=nil
  end
- checkGPS();horiz(D.x,D.z-1);checkGPS()
+ local saved=S.dockOutDetour
+ if not(saved and saved.serial==S.serial and saved.slot==D.slot)then
+  assert(P.x==D.x,"Wrong dock exit column")
+  local ok,err=pcall(function()
+   if P.z~=D.z then horiz(D.x,D.z)end
+   vertical(returnFlight)
+  end)
+  if ok then finish();return end
+  if not tostring(err):find("Movement blocked at ",1,true)or not D.handoff then error(err,0)end
+  S.dockOutDetour={serial=S.serial,slot=D.slot};save("RETURNING","Dock exit obstructed",true)
+ end
+ depotSearch(goal,function(q)return q.x==D.x and q.z>=D.z and q.z<=D.z+2 and q.y>=D.y and q.y<=returnFlight end)
+ finish();save("RETURNING","Dock exit verified",true)
 end
 -- Each park row owns a separate altitude and odd-X corridor, outside
 -- the even-X park columns. Dock descent is vertical at Z+8 only.
 local function descendDock()
  local saved=S.dockInDetour
- if saved and saved.serial==S.serial and saved.slot==D.slot then
-  depotSearch({x=D.x,y=D.y,z=D.z},function(q)
-   return q.x==D.x and q.z>=D.z and q.z<=D.z+2 and q.y>=D.y and q.y<=dockFlight
-  end)
-  S.dockInDetour=nil;save("REFILLING","Dock descent detour complete",true);return
+ if not(saved and saved.serial==S.serial and saved.slot==D.slot)then
+  local ok,err=pcall(vertical,D.y)
+  if ok then return end
+  if not(D.handoff and P.x==D.x and P.z==D.z and P.y>D.y and P.y<=dockFlight and tostring(err):find("Movement blocked at ",1,true))then error(err,0)end
+  S.dockInDetour={serial=S.serial,slot=D.slot}
+  save("REFILLING","Dock approach obstructed",true)
  end
- local ok,err=pcall(vertical,D.y)
- if ok then return end
- if D.handoff and P.x==D.x and P.z==D.z and P.y>D.y and P.y<=dockFlight and tostring(err):find("Movement blocked at ",1,true)then
-  -- A blocked intermediate column can be bypassed from the rear.
-  -- If the chest's actual pickup cell is occupied, yield the column as
-  -- before so the lower worker can leave; don't force a pickup.
-  if P.y>D.y+1 then
-   S.dockInDetour={serial=S.serial,slot=D.slot};save("REFILLING","Dock approach blocked; checking rear column",true)
-   local found,why=pcall(depotSearch,{x=D.x,y=D.y,z=D.z},function(q)
-    return q.x==D.x and q.z>=D.z and q.z<=D.z+2 and q.y>=D.y and q.y<=dockFlight
-   end)
-   if found then S.dockInDetour=nil;save("REFILLING","Dock descent detour complete",true);return end
-   if not tostring(why):find("no free depot path",1,true)then error(why,0)end
-   S.dockInDetour=nil;save("WAITING DOCK","No free pickup approach",true)
-  end
-  guard();vertical(dockFlight);horiz(D.x,D.z-1);checkGPS()
-  save("WAITING DOCK","Dock occupied; yielded upper approach",true)
-  error("Movement blocked at "..C.pos(P)..": dock occupied; waiting outside column",0)
- end
- error(err,0)
+ -- On failure retain this checkpoint and the current position. Never
+ -- climb back to the approach altitude just to try the same path again.
+ depotSearch({x=D.x,y=D.y,z=D.z},function(q)
+  return q.x==D.x and q.z>=D.z and q.z<=D.z+2 and q.y>=D.y and q.y<=dockFlight
+ end,true)
+ S.dockInDetour=nil;save("REFILLING","Dock descent detour complete",true)
 end
 local function localRoute(inbound)
  local aisleX=D.layout==16 and park.x+1 or D.layout==8 and (D.slot<=4 and S.dock.x-1 or S.dock.x+13) or S.dock.x-1+2*(D.slot-1)
@@ -1241,7 +1276,7 @@ local function travelDock()
 end
 local function travelPark()
  if S.parkDetour and S.parkDetour.serial==S.serial then parkDescent();return end
- if D.handoff and P.y<=park.y+1 and not eq(P,park)and P.y>=S.dock.y then lowDepotPark();return end
+ if D.handoff and P.y<=park.y+1 and P.y>=S.dock.y and (P.x~=park.x or P.z~=park.z)and S.load and (S.load.phase=="HANDOFF_RETURN"or S.load.phase=="YIELD_RETURN")then lowDepotPark();return end
  if not eq(P,park)then if D.handoff and P.x==park.x and P.z==park.z then parkDescent()elseif D.slot then localRoute(false)else vertical(dockFlight);horiz(park.x,park.z);vertical(park.y)end end;checkGPS()
 end
 local function match(it,p)return it and it.name==p.name and(it.damage or it.metadata or 0)==p.meta end
@@ -1652,7 +1687,7 @@ local function earlyReturn(job)
  end
  if e.phase=="DESCEND"then
   if S.parkDetour and S.parkDetour.serial==S.serial then parkDescent()
-  elseif S.expand64From and P.y<=park.y+1 and P.y>=S.dock.y then lowDepotPark()else
+  elseif S.expand64From and (P.x~=park.x or P.z~=park.z)and P.y<=park.y+1 and P.y>=S.dock.y then lowDepotPark()else
   assert(P.x==park.x and P.z==park.z and between(P.y,park.y,f.y),"Outside return descent");parkDescent()end;checkGPS();stage("AT_PARK","At depot; releasing flight lane")
  end
  if e.phase=="AT_PARK"then
@@ -1786,7 +1821,7 @@ local function doPhase(p)
  elseif kind=="DOWN"then local x,y,z=target(job);assert(P.x==x and P.z==z,"Not above assigned column");vertical(y);checkGPS()
  elseif kind=="PARK"then
   if S.parkDetour and S.parkDetour.serial==S.serial then parkDescent();return end
-  if S.expand64From and P.y<=park.y+1 and P.y>=S.dock.y and not eq(P,park)then lowDepotPark();return end
+  if S.expand64From and (P.x~=park.x or P.z~=park.z)and P.y<=park.y+1 and P.y>=S.dock.y then lowDepotPark();return end
   if (P.x~=park.x or P.z~=park.z)and deferParkCorrection(p)then return end
   assert(P.x==park.x and P.z==park.z,"Not above park");parkDescent();checkGPS()
  elseif kind=="BUILD"then
@@ -1867,6 +1902,7 @@ end
 local function retryDelay(err)
  local s=tostring(err)
  if gpsFailure(s)then return 1 end
+ if s:find("Depot path waiting:",1,true)then return 5 end
  -- Other transient failures keep the existing two-second backoff.
  if s:find("Movement blocked at ",1,true)
   or s:find("No clear direction for GPS calibration",1,true)
@@ -2012,7 +2048,9 @@ local function loop()
      -- On an unreliable GPS result, do not immediately issue a duplicate
      -- locate (which could block another five seconds). The next attempt
      -- always recalibrates from a fresh, validated fix before movement.
-     if not gpsFailure(err)then local found,actual=pcall(locate);if found then P=actual end end;heading=nil
+     local keep=false
+     if not gpsFailure(err)then local found,actual=pcall(locate);if found then keep=tostring(err):find("Depot path waiting:",1,true)and P and eq(P,actual);P=actual end end
+     if not keep then heading=nil end
      blocked=not interrupted
      local delay=blocked and retryDelay(err)or nil
      retryAt=delay and(os.clock()+delay)or nil
