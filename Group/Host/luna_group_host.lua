@@ -1530,6 +1530,7 @@ end
 local function bumpControl()S.controlRev=S.controlRev+1 end
 local function reply(id,m)
  m.controlRev=S.controlRev;m.running=S.active and not S.complete or false
+ m.recallBuild=S.recallJob==S.job;m.resumeJob=S.resumeJob
  rednet.send(id,m,C.proto)
 end
 local function allReady()
@@ -1545,6 +1546,7 @@ end
 local stepsCache,stepsJob
 local function step()
  if S.relocating then return {kind="RELOCATE",parkY=S.relocating.y}end
+ if S.recallPath then return assert(S.recallPath.steps[S.recallPath.index],"Invalid recall path")end
  if S.job>#G.jobs then return {kind="CLEANUP"}end
  if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom(),S.parallel64From,S.paceFrom);stepsJob=S.job end
  return stepsCache[S.step]
@@ -1558,13 +1560,52 @@ if not S.earlyStopFrom and not S.complete then
  S.earlyStopFrom=currentIndependent and S.job+1 or S.job
  persist()
 end
+-- Introduce staged departures only at an untouched future LOAD boundary.
+-- Mid-flight workers retain the already committed phase schedule.
+if #S.ids==64 and not S.stageFrom and not S.complete then
+ local untouched=S.step==1 and not S.relocating and not S.recallPath and not next(S.acks)and not next(S.dockLeases or {})and not next(S.returnLeases)and not S.lease
+ for _,id in ipairs(S.ids)do if (S.lastReleased[id]or 0)>=S.serial then untouched=false end end
+ S.stageFrom=untouched and S.job or S.job+1;persist()
+end
+local function stageEnabled()
+ return #S.ids==64 and S.stageFrom and S.job>=S.stageFrom and S.job<=#G.jobs and not earlyEnabled()and not S.recallPath
+end
+-- A coordinated recall always keeps the job number/cursors. It changes only
+-- subsequent movement phases at a fully acknowledged barrier. Cruise reversal
+-- uses the same axis-specific lanes and ten-block pacing as normal travel.
+local function buildIndex()
+ if S.recallPath or S.relocating or S.job>#G.jobs then return nil end
+ step();for i,p in ipairs(stepsCache)do if p.kind=="BUILD"then return i end end
+end
+local function reverseCruise(p)
+ if #S.ids~=64 or not S.paceFrom or S.job<S.paceFrom then return nil end
+ local dx,dz,axis=0,0,"x"
+ if p.kind=="MOVE64"and p.paced then dx,dz,axis=p.dx,p.dz,p.axis
+ elseif p.kind=="ZLANE"then
+  axis="z";local prev=stepsCache[S.step-1];if prev and prev.kind=="MOVE64"then dx,dz=prev.dx,prev.dz end
+ elseif p.kind~="XLANE"then return nil end
+ local path={}
+ local function leg(a,x,z)
+  local n=(a=="x"and x-dx or z-dz)
+  if n~=0 then path[#path+1]={kind="MOVE64",axis=a,dx=x,dz=z,startDx=dx,startDz=dz,length=math.abs(n),dir=n>0 and 1 or -1,paced=true};dx,dz=x,z end
+ end
+ if axis=="z"then leg("z",dx,0);if dx~=0 then path[#path+1]={kind="XLANE"};leg("x",0,0)end
+ else leg("x",0,0)end
+ path[#path+1]={kind="PARK"};return path
+end
+local function finishRecall()
+ S.recallPath=nil;S.recallJob=nil;S.resumeJob=S.job;S.step=1
+ S.departStages=nil;S.stagedAuditSerial=nil
+ if #S.ids==64 then S.stageFrom=math.min(S.stageFrom or S.job,S.job)end
+ S.active=false;S.depotRequested=nil;S.waitingRegion=nil;S.autoAlignPending=nil
+end
 -- Automatic park audit. No flight/transfer phase is abandoned. At a parked
 -- barrier all workers report live GPS before any normal work is granted.
 -- A single durable move lease keeps correction paths separate.
 local function parkBoundary()
  local p=step()
  return not S.complete and #S.ids==64 and not S.relocating and
-  (p.kind=="LOAD" or p.kind=="CLEANUP" or (S.step==2 and (p.kind=="UP" or p.kind=="XLANE")))
+  (p.kind=="LOAD" or p.kind=="CLEANUP" or (S.step==2 and S.stagedAuditSerial~=S.serial and (p.kind=="UP" or p.kind=="XLANE")))
 end
 local function startParkAudit()
  if parkBoundary() and S.parkAuditSerial~=S.serial then
@@ -1608,15 +1649,38 @@ local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
  assert(not S.lease and not next(S.dockLeases or {})and not next(S.returnLeases)and not next(S.earlyFlights),"Cannot advance while a loading or return lane lease is held")
  local wasActive=S.active
- local finished=step().kind
+ local finishedStep=step();local finished=finishedStep.kind
  local earlyFinished=finished=="BUILD"and earlyEnabled()
- if S.relocating then
+ local stageFinished=finished=="LOAD"and stageEnabled()
+ local bi=buildIndex()
+ local recall=S.recallJob==S.job
+ local diversion=recall and bi and S.step<bi and reverseCruise(finishedStep)or nil
+ if S.recallPath then
+  if S.recallPath.index==#S.recallPath.steps then finishRecall()else S.recallPath.index=S.recallPath.index+1 end
+  S.serial=S.serial+1
+ elseif stageFinished and S.depotRequested then
+  -- A D during loading may find some workers already above their parks.
+  -- Finish each real pickup, then descend them all before pausing.
+  if S.departStages and next(S.departStages.grants)then
+   S.recallJob=S.job;S.recallPath={steps={{kind="PARK"}},index=1}
+  else finishRecall()end
+  S.serial=S.serial+1
+ elseif diversion then
+  S.recallPath={steps=diversion,index=1};S.serial=S.serial+1
+ elseif recall and bi and S.step<bi and (finished=="ALIGN_Z"or finished=="ALIGN_TARGET"or finished=="DOWN")and not finishedStep.cohort then
+  -- All workers are inside their separated rectangles or parked. Skip new
+  -- construction; continue with the already planned UPBACK/return barriers.
+  S.step=bi+1;S.serial=S.serial+1
+ elseif recall and finished=="PARK"then
+  finishRecall();S.serial=S.serial+1
+ elseif S.relocating then
   for _,p in ipairs(S.parks)do p.y=S.relocating.y end
   S.relocating=nil;S.parkHeightRequest=nil;S.serial=S.serial+1
  else
   if S.job>#G.jobs then S.complete=true;S.active=false
   else
    if S.step>=#stepsCache or earlyFinished then
+    if S.resumeJob==S.job then S.resumeJob=nil end
     S.job=S.job+1;S.step=1
     if earlyFinished then S.earlyParked={}end
     if S.fullFrom and S.job==S.fullFrom then S.job=G.legacyJobs+1 end
@@ -1627,20 +1691,23 @@ local function advance()
    S.relocating={y=S.parkHeightRequest}
   end
  end
+ if stageFinished and not S.recallPath and S.active then S.stagedAuditSerial=S.serial;S.departStages=nil end
+ if finished=="XLANE"and S.stagedAuditSerial and S.stagedAuditSerial<S.serial then S.stagedAuditSerial=nil end
  S.acks={}
  S.parkAudit=nil;startParkAudit()
  -- The durable depot request never abandons a load lease or partial
  -- construction cursor. Stop at the next all-worker park barrier.
- if S.depotRequested and (finished=="LOAD"or finished=="PARK"or finished=="RELOCATE"or finished=="CLEANUP"or earlyFinished)then
+ if S.depotRequested and not S.recallPath and (finished=="LOAD"or finished=="PARK"or finished=="RELOCATE"or finished=="CLEANUP"or earlyFinished)then
   S.depotRequested=nil;S.active=false
  end
- if not S.complete and not S.relocating and S.job<=#G.jobs and (G.jobs[S.job].wave==1 or (S.job>=S.balanceFrom and G.extra[S.job])) and (step().kind=="ALIGN"or step().kind=="ALIGN64_LANE"and step().cohort==1 or step().kind=="ALIGN_LANES")then
+ if not S.complete and not S.relocating and not S.recallPath and S.recallJob~=S.job and S.job<=#G.jobs and (G.jobs[S.job].wave==1 or (S.job>=S.balanceFrom and G.extra[S.job])) and (step().kind=="ALIGN"or step().kind=="ALIGN64_LANE"and step().cohort==1 or step().kind=="ALIGN_LANES")then
   S.active=false;S.waitingRegion=true;S.autoAlignPending=S.autoAlign or nil
  end
  if wasActive~=S.active then bumpControl()end
  persist()
 end
 local lastSeen,queue,queued,legacyResend={},{},{},{}
+local stageNextAt=0
 local function removeQueue(id)
  queued[id]=nil
  for i=#queue,1,-1 do if queue[i]==id then table.remove(queue,i)end end
@@ -1913,12 +1980,14 @@ local function onMessage(id,m)
   if p.kind=="RELOCATE"and m.parkCap~=2 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker before relocating parks"});return end
   if S.fullFrom and S.job>=G.legacyJobs+1 and m.fullCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for 5x5 full-load plan"});return end
   if earlyEnabled()and m.earlyCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for independent return"});return end
+  if (S.recallJob==S.job or S.resumeJob==S.job)and m.recallCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for checkpointed recall"});return end
+  if stageEnabled()and p.kind=="LOAD"and m.stageCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for staged departure"});return end
   local routes=S.parallel64From and S.job>=S.parallel64From and S.job<=#G.jobs and G.parallel64(S.origin,S.parks,S.job)
   if handoffEnabled()and (p.kind=="LOAD"or p.kind=="CLEANUP")and m.handoffCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for split dock lanes"});return end
   if p.paced and m.paceCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for paced cruise"});return end
   if routes and m.alignCap~=1 then reply(id,{kind="poll_reply",status="WAIT",detail="Update worker for parallel alignment"});return end
   local lane=routes and routes[idx]or nil
-  reply(id,{kind="poll_reply",status="GO",parkFixCap=#S.ids==64 and 1 or nil,serial=S.serial,job=S.job,earlyBuild=earlyEnabled()and p.kind=="BUILD"or nil,fullFrom=S.job>G.legacyJobs and S.fullFrom or nil,fullPlan=S.job>G.legacyJobs and S.fullFrom and G.workerFull(idx)or nil,phase=p.kind,dx=p.dx,dz=p.dz,paced=p.paced,startDx=p.startDx,startDz=p.startDz,length=p.length,paceDir=p.dir,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
+  reply(id,{kind="poll_reply",status="GO",parkFixCap=#S.ids==64 and 1 or nil,serial=S.serial,job=S.job,earlyBuild=earlyEnabled()and p.kind=="BUILD"or nil,fullFrom=S.job>G.legacyJobs and S.fullFrom or nil,fullPlan=S.job>G.legacyJobs and S.fullFrom and G.workerFull(idx)or nil,phase=p.kind,stageLoad=stageEnabled()and p.kind=="LOAD"or nil,dx=p.dx,dz=p.dz,paced=p.paced,startDx=p.startDx,startDz=p.startDz,length=p.length,paceDir=p.dir,cx=p.cx,cz=p.cz,axis=p.axis,dir=p.dir,rowsFrom=S.rowsFrom,cohort=p.cohort,parallel64From=S.parallel64From,alignY=lane and lane.y,alignX=lane and lane.x,alignZ=lane and lane.z,parkY=p.parkY,oldDone=oldVector(),balanceFrom=S.balanceFrom,expandFrom=S.expandFrom,expand64From=S.expand64From,fleetSize=#S.ids});return
  end
  if m.kind=="parkcheck"then
   local a=S.parkAudit
@@ -1953,6 +2022,34 @@ local function onMessage(id,m)
  if S.parkAudit then
   if m.kind=="ack"and serial<S.serial then reply(id,{kind="ack_reply",serial=serial,status="OK"})end
   return
+ end
+ if m.kind=="stage_request"or m.kind=="stage_done"then
+  local function result(status,detail,y)reply(id,{kind=m.kind.."_reply",serial=serial,status=status,detail=detail,y=y})end
+  assert(stageEnabled()and step().kind=="LOAD"and serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong staged departure phase")
+  if not S.active then result("WAIT","Paused by host");return end
+  assert(S.lastReleased[id]==serial and S.lastReturned[id]==serial and not S.earlyFlights[id],"Finish dock return before staging")
+  for _,l in pairs(S.dockLeases or{})do assert(l.id~=id,"Worker still owns a dock")end
+  for _,l in pairs(S.returnLeases or{})do assert(l.id~=id,"Worker still owns outbound dock lane")end
+  local park=S.parks[idx];local y=G.cruise64(S.origin,park,"x")
+  if not S.departStages then S.departStages={serial=serial,grants={},done={}}end
+  local a=S.departStages;assert(a.serial==serial,"Old staged departure checkpoint")
+  if m.kind=="stage_done"then
+   assert(a.grants[id]and samePos(m.pos,{x=park.x,y=y,z=park.z}),"Staged worker must reach assigned flight height")
+   a.done[id]="TOP";persist();result("OK","Awaiting whole convoy",y);return
+  end
+  if a.grants[id]then
+   assert(m.pos and m.pos.x==park.x and m.pos.z==park.z and C.integer(m.pos.y)and m.pos.y>=park.y and m.pos.y<=y,"GPS outside reserved staging column")
+   persist();result("GRANTED","Resume own staging column",y);return
+  end
+  assert(samePos(m.pos,park),"Staging requires own GPS park")
+  if not freshParkGPS(id,idx,serial)then result("WAIT","Waiting for current park GPS");return end
+  if m.skip or S.depotRequested or a.done[id]=="PARK"then
+   a.done[id]="PARK";persist();result("PARK","Remain parked");return
+  end
+  if os.clock()<stageNextAt then result("WAIT","Staging departure in order");return end
+  -- Individual park columns are disjoint, and the worker has released its
+  -- lower dock lane. Throttle launch grants, not the actual parallel climb.
+  a.grants[id]=true;stageNextAt=os.clock()+1.5;persist();result("GRANTED","Ascend to convoy flight height",y);return
  end
  if m.kind=="early_route"or m.kind=="early_park"or m.kind=="early_ready"then
   local function result(status,detail,route)reply(id,{kind=m.kind.."_reply",serial=serial,status=status,detail=detail,route=route})end
@@ -2022,9 +2119,11 @@ local function onMessage(id,m)
  if m.kind=="ack"then
   if serial<S.serial or S.complete then reply(id,{kind="ack_reply",serial=serial,status="OK"});return end
   assert(serial==S.serial and S.ready[id]~=nil,"Invalid barrier acknowledgement")
+  if (S.recallJob==S.job or S.resumeJob==S.job)and not S.acks[id]then assert(m.recallCap==1,"Update worker for checkpointed recall")end
   local p=step()
   if earlyEnabled()and p.kind=="BUILD"then assert(S.earlyParked[id]==serial and S.earlyPrepared[id]==S.job+1 and not S.earlyFlights[id],"Worker has not returned and preloaded")end
   if p.kind=="LOAD"or p.kind=="CLEANUP"then assert((S.lastReleased[id]or 0)==serial,"Dock trip not released");if handoffEnabled()then assert((S.lastReturned[id]or 0)==serial,"Return lane not released at verified park")end end
+  if stageEnabled()and p.kind=="LOAD"then assert(S.departStages and S.departStages.serial==serial and S.departStages.done[id],"Departure staging not verified")end
   if not S.acks[id]then
    local count=C.integer(m.done);assert(count and count>=(S.progress[id]or 0)and count<=135248,"Invalid progress")
    S.progress[id]=count;S.acks[id]=true;persist()
@@ -2038,6 +2137,18 @@ local function onMessage(id,m)
   local p=step();assert(p.kind=="MOVE64"and p.paced,"No paced cruise phase")
   local limit,rear=cruiseLimit(id,idx,p,m.pos)
   result("OK",limit,"Convoy rear "..rear.." / "..p.length);return
+ end
+ if m.kind=="yield_done"then
+  assert(serial==S.serial and S.ready[id]~=nil and handoffEnabled()and earlyEnabled()and step().kind=="BUILD","Wrong dock-yield phase")
+  assert(samePos(m.pos,S.parks[idx]),"Yield must reach own GPS park")
+  S.yieldReturned=S.yieldReturned or{}
+  if S.yieldReturned[id]~=serial then
+   local slot=dockSlot(id);local ret=S.returnLeases[slot]
+   assert(ret and ret.yield and ret.id==id and ret.serial==serial,"No matching yield lane")
+   if not freshParkGPS(id,idx,serial)then reply(id,{kind="yield_done_reply",serial=serial,status="WAIT",detail="Waiting for verified evacuation park GPS"});return end
+   S.returnLeases[slot]=nil;S.earlyParked[id]=serial;S.yieldReturned[id]=serial
+  end
+  persist();reply(id,{kind="yield_done_reply",serial=serial,status="OK"});return
  end
  if m.kind=="return_done"then
   if (S.lastReturned[id]or 0)>=serial then reply(id,{kind="return_done_reply",serial=serial,status="OK"});return end
@@ -2072,6 +2183,20 @@ local function onMessage(id,m)
  if m.kind=="release"and serial<=released then reply(id,{kind="release_reply",serial=serial,status="OK"});return end
  assert(serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong dock phase")
  local p=step()
+ if S.active and earlyEnabled()and p.kind=="BUILD"and m.kind=="lease"and handoffEnabled()and m.yieldCap==1 and not S.earlyFlights[id]then
+  local slot=dockSlot(id);local d=dockInfo(slot);local l=leaseFor(slot);local ret=S.returnLeases[slot]
+  if not(l and l.id==id)and ((ret and ret.yield and ret.id==id and ret.serial==serial)or freshGPS(id,serial,d.pos))then
+   -- A stranded old worker physically occupies its dock without an owned
+   -- manifest. Evacuate without accessing the chest. The current inbound
+   -- holder waits outside while the orphan uses the lower outbound lane.
+   if ret and not(ret.yield and ret.id==id and ret.serial==serial)then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Waiting for clear evacuation lane"});return end
+   for n,v in pairs(S.dockLeases or{})do assert(v.id~=id,"Conflicting evacuation dock lease")end
+   for n,v in pairs(S.returnLeases)do if v.id==id then assert(n==slot and v.serial==serial and v.yield,"Conflicting evacuation lane")end end
+   S.yieldReturned=S.yieldReturned or{};S.yieldReturned[id]=nil
+   S.returnLeases[slot]={id=id,serial=serial,yield=true};persist()
+   reply(id,{kind="lease_reply",serial=serial,status="YIELD",detail="Clear orphaned dock without touching chest",dock={slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z,layout=16,handoff=true}});return
+  end
+ end
  if S.active and earlyEnabled()and p.kind=="BUILD"and m.kind=="release"and m.early and handoffEnabled()and not S.earlyFlights[id]then
   local slot=dockSlot(id);local d=dockInfo(slot);local l=leaseFor(slot);local ret=S.returnLeases[slot]
   if not(l and l.id==id and ret and ret.id==id and ret.serial==serial and S.earlyParked[id]==serial)then
@@ -2098,6 +2223,8 @@ local function onMessage(id,m)
  assert(p.kind=="LOAD"or p.kind=="CLEANUP"or earlyLoad,"Dock closed during group flight/build")
  local slot=dockSlot(id);local d=dockInfo(slot);local lease=leaseFor(slot)
  if m.kind=="lease"then
+  local ret=S.returnLeases[slot]
+  if ret and ret.yield and ret.id~=id then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Dock evacuation in progress"});return end
   if handoffEnabled()and m.handoffCap~=1 then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Update worker for split dock lanes"});return end
   if S.docks and (not (m.dockCap==3 or #S.docks<=8 and m.dockCap==2 or #S.docks==4 and m.dockCap==1))then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Update worker for "..#S.docks.." docks"});return end
   if not lease then
@@ -2177,7 +2304,7 @@ local function handle(id,m)
  if not indexOf(id)or type(m)~="table"then return end
  local ok,err=pcall(onMessage,id,m)
  if not ok then
-  local kind=({early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  local kind=({yield_done="yield_done_reply",stage_request="stage_request_reply",stage_done="stage_done_reply",early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
   if kind then local msg=tostring(err):gsub("^.-%.lua:%d+:%s*","");local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end
@@ -2193,8 +2320,12 @@ local function command(action)
   elseif not allReady()or S.setupLease then accepted=false
   else
    S.depotRequested=true
-   -- Do not skip the operator's 9/12-chunk loading gate.
-   if not S.waitingRegion then S.active=true end
+   local bi=buildIndex()
+   -- Existing independent-return waves cannot be reinterpreted while some
+   -- workers already carry next-wave cargo; finish that one legacy wave.
+   if bi and S.step>1 and S.step<=bi and not earlyEnabled()then
+    S.recallJob=S.job;S.active=true;S.waitingRegion=nil;S.autoAlignPending=nil
+   elseif not S.waitingRegion then S.active=true end
   end
  end
  if action=="start"or action=="pause"or action=="depot"then if accepted then bumpControl()end;persist()end
@@ -2245,7 +2376,7 @@ local function remoteState()
  for i,id in ipairs(S.ids)do
   local p=S.reports[id]or{};local online=lastSeen[id]and os.clock()-lastSeen[id]<10
   local done=math.max(S.progress[id]or 0,p.done or 0);total=total+done
-  workers[i]={id=id,done=done,status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY")),detail=p.detail,fuel=p.fuel,loadMeter=loading and type(p.loadMeter)=="table"and p.loadMeter.job==loading.target and p.loadMeter or nil}
+  workers[i]={id=id,done=done,status=not online and"OFFLINE"or(S.acks[id]and(S.departStages and S.departStages.done[id]=="TOP"and"STAGED"or"SYNC WAIT")or(p.status or"READY")),detail=p.detail,fuel=p.fuel,loadMeter=loading and type(p.loadMeter)=="table"and p.loadMeter.job==loading.target and p.loadMeter or nil}
   if p.pos then workers[i].pos={x=p.pos.x,y=p.pos.y,z=p.pos.z}end
  end
  local cx,cz,cx2,cz2,nchunks
@@ -2268,7 +2399,7 @@ local function remoteHandle(id,m)
     S.remote.lastResult="UPDATE POCKET FOR 12 CHUNKS";persist();result=S.remote.lastResult
    else
     local ok=command(m.action)
-    if m.action=="depot"then S.remote.lastResult=ok and (S.complete and"AT DEPOT"or"RETURN QUEUED")or"WAIT FOR ALL WORKERS";persist()end
+    if m.action=="depot"then S.remote.lastResult=ok and (S.complete and"AT DEPOT"or(S.recallJob==S.job and"RECALLING"or"RETURN QUEUED"))or"WAIT FOR ALL WORKERS";persist()end
     result=ok and S.remote.lastResult or "WAIT FOR ALL WORKERS"
    end
   end
@@ -2295,11 +2426,11 @@ local function draw(t)
  end
  local cx,cz,cx2,cz2,nchunks
  if S.job<=#G.jobs then cx,cz,cx2,cz2,nchunks=G.bounds(S.origin,S.job,S.balanceFrom)end
- row(3,(" Wave %d/%d | %s %s"):format(math.min(S.job,#G.jobs)-(S.fullFrom and S.job>G.legacyJobs and G.legacyJobs-S.fullFrom+1 or 0),#G.jobs-(S.fullFrom and G.legacyJobs-S.fullFrom+1 or 0),phase,S.waitingRegion and(S.autoAlignPending and("AUTO ALIGN "..tostring(nchunks or 9).." CHUNKS")or("LOAD "..tostring(nchunks or 9).." CHUNKS / S"))or(S.depotRequested and"RETURN QUEUED"or(S.active and""or"PAUSED"))),colors.yellow)
+ row(3,(" Wave %d/%d | %s %s"):format(math.min(S.job,#G.jobs)-(S.fullFrom and S.job>G.legacyJobs and G.legacyJobs-S.fullFrom+1 or 0),#G.jobs-(S.fullFrom and G.legacyJobs-S.fullFrom+1 or 0),phase,S.waitingRegion and(S.autoAlignPending and("AUTO ALIGN "..tostring(nchunks or 9).." CHUNKS")or("LOAD "..tostring(nchunks or 9).." CHUNKS / S"))or(S.depotRequested and(S.recallJob==S.job and"RECALL"or"RETURN QUEUED")or(S.active and""or"PAUSED"))),colors.yellow)
  if cx then row(4,(" Load %d chunks X%d-%d Z%d-%d"):format(nchunks,cx,cx2,cz,cz2),colors.cyan)else row(4," Final dock cleanup",colors.cyan)end
  for y=5,h-2 do row(y,"")end
  for n=1,8 do local i=(page-1)*8+n;local id=S.ids[i];if id then local p=S.reports[id]or{};local online=lastSeen[id]and os.clock()-lastSeen[id]<10
-  local status=not online and"OFFLINE"or(S.acks[id]and"SYNC WAIT"or(p.status or"READY"))
+  local status=not online and"OFFLINE"or(S.acks[id]and(S.departStages and S.departStages.done[id]=="TOP"and"STAGED"or"SYNC WAIT")or(p.status or"READY"))
   row(n+4,("%d [%d] %-13s %d"):format(n,id,status,p.done or 0),online and(status=="BLOCKED"and colors.red or colors.cyan)or colors.orange)
  end end
  local id=selected or activeDockID();local p=id and S.reports[id]

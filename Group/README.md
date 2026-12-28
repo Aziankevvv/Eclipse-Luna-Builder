@@ -600,6 +600,47 @@ again. Missing return leases are reconciled only at a worker's exact assigned
 park using fresh matching GPS telemetry. If a physical location does not match
 GPS, pause and verify the GPS network before resuming.
 
+### Immediate grouped recall and staged departure
+
+Press **D** during a grouped BUILD to stop each worker after its current
+verified block. The saved per-worker cursor, placed-block count and remaining
+materials are never reset. The convoy uses its existing coordinated return
+lanes and stops at the depot; S resumes the same wave from each worker's next
+unfinished block. Retained cargo is checked against the exact remaining
+manifest and reused when there is enough fuel, or refilled normally. A worker
+whose assignment is already complete stays at its own park during the resumed
+wave. If D is pressed on an outgoing straight cruise, the convoy reverses at
+the next synchronized endpoint; during local alignment it completes the safe
+alignment barrier, skips new construction and returns. Already started dock
+transfers finish safely before parking. P pauses without recalling the fleet.
+The last legacy independent-return BUILD is not reinterpreted: allow that
+wave to finish its remaining returns/refills before the grouped recall applies.
+
+On the next untouched grouped LOAD, each worker with a nonempty assignment
+or remaining work verifies its own park and completed dock release, then gets
+a staging grant in its own vertical park column. Grants are spaced 1.5 seconds
+apart; workers climb concurrently on separate columns and wait at their
+assigned X-cruise altitude. The next group movement cannot start until every
+worker has confirmed its staged altitude or its idle park. D during staging
+finishes actual pickup transfers, brings every staged worker back down and
+pauses at the same job. Park, route and material checkpoints survive restarts.
+
+If a lower worker from the old broken independent-return wave is on a dock
+but no longer owns its manifest, the host may reserve a lower evacuation lane
+only from the verified dock position. The orphan brings its retained cargo
+back to its own park and rejoins the loading queue without touching someone
+else's chest. An inbound worker encountering a blocked dock column backs out
+at its own upper approach altitude and waits while the outbound worker leaves.
+No digging or arbitrary movement is used. A one-block drift at a legacy
+return's start is corrected only into the worker's own exclusive rectangle.
+
+**Update the host and all workers** through `luna_fleet_host updateworkers`
+while paused. The Pocket protocol and pairing remain compatible; staged
+workers show STAGED in the existing overview. Wait for every worker to report
+INSTALLED or ALREADY, then run the host. A disconnected/unloaded worker has to
+be brought back online before it can receive the central update. Never delete
+checkpoint files. Keep the park columns and all flight/dock lanes clear.
+
 ### Live fleet loading progress
 
 The host and Pocket show LOAD 37% 12/64 READY during loading and
@@ -613,5 +654,6 @@ GO indicates the departure gate has cleared. Pause and chunk-loading
 requirements still apply. The UI does not control movement or alter manifests.
 The Pocket also shows aggregate cargo block counts when all manifests have
 reported, and individual cargo counts in worker details.
-Update host and workers through the normal central update, and replace the
-Pocket remote once to see the new display. Its saved pairing is preserved.
+The Pocket remote from the earlier load-meter release remains compatible. If
+it has not yet been installed, update it once to see the percentage display;
+its saved pairing is preserved.
