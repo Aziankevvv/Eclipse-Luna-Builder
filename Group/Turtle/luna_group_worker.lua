@@ -1066,22 +1066,66 @@ end
 local function guard()if pauseRequested then error("PAUSE_REQUEST",0)end end
 local dirs={{1,0},{0,1},{-1,0},{0,-1}}
 local function checkGPS()local p=locate();assert(eq(P,p),"GPS mismatch: expected "..C.pos(P)..", actual "..C.pos(p))end
+-- A GPS heading probe is a durable two-move transaction. A blocked
+-- reverse step must never cause the next calibration to start one block
+-- farther away. Write the start before moving; clear only after GPS
+-- verifies the exact original block. No building cursor or lease changes.
+local function probeDirection(from,q)
+ if q.y~=from.y then return nil end
+ for d,v in ipairs(dirs)do if v[1]==q.x-from.x and v[2]==q.z-from.z then return d end end
+end
+local function resumeProbe()
+ local p=assert(S.gpsProbe,"Missing GPS probe");local origin=p.from
+ P=locate()
+ if eq(P,origin)then
+  -- Interrupted before the forward move or after the reverse commit.
+  local d=p.direction
+  S.gpsProbe=nil;heading=d;save("READY","GPS probe returned to original block",true)
+  return d~=nil
+ end
+ local d=probeDirection(origin,P)
+ assert(d and(not p.direction or p.direction==d),"GPS probe position changed unexpectedly; inspect Turtle")
+ p.direction=d;save("GPS CHECK","Returning to calibration start",true)
+ guard()
+ if not turtle.back()then error("GPS calibration return blocked; waiting at test position",0)end
+ P={x=origin.x,y=origin.y,z=origin.z}
+ checkGPS()
+ heading=d;S.gpsProbe=nil;save("READY","GPS heading verified at original block",true)
+ return true
+end
 local function calibrate()
- P=locate();assert(fuel()>=2,"Refuel Turtle manually")
  heading=nil
+ if S.gpsProbe then
+  if resumeProbe()then return end
+ end
+ P=locate();assert(fuel()>=2,"Refuel Turtle manually")
  for i=1,4 do
   guard()
+  S.gpsProbe={from={x=P.x,y=P.y,z=P.z}}
+  save("GPS CHECK","Saving heading probe start",true)
   if turtle.forward()then
-   -- Always undo the probe, including an uncertain GPS fix. Otherwise
-   -- a one-block drift could put a worker on another colored route.
+   -- GPS may fail after a successful test move. Try to undo that known
+   -- single move without turning; if it is blocked, retain the checkpoint.
    local ok,q=pcall(locate)
-   assert(turtle.back(),"Cannot return after GPS calibration")
+   if ok and probeDirection(S.gpsProbe.from,q)then
+    P=q;S.gpsProbe.direction=probeDirection(S.gpsProbe.from,q)
+    save("GPS CHECK","Saving heading probe direction",true)
+    guard()
+    if not turtle.back()then error("GPS calibration return blocked; waiting at test position",0)end
+    P={x=S.gpsProbe.from.x,y=S.gpsProbe.from.y,z=S.gpsProbe.from.z}
+    checkGPS();heading=S.gpsProbe.direction;S.gpsProbe=nil
+    save("READY","GPS heading verified at original block",true);return
+   end
+   guard()
+   if not turtle.back()then error("GPS calibration return blocked; waiting at test position",0)end
+   -- Do not clear the pending probe until its original GPS position is
+   -- verified. A failed/uncertain fix never manufactures a direction.
+   checkGPS();S.gpsProbe=nil;save("READY","GPS probe safely undone",true)
    if not ok then error(q,0)end
-   local dx,dz=q.x-P.x,q.z-P.z
-   for d,v in ipairs(dirs)do if v[1]==dx and v[2]==dz and q.y==P.y then heading=d end end
-   assert(heading,"Heading calibration failed")
-   checkGPS();return
+   error("Uncertain GPS: invalid heading probe",0)
   end
+  -- The forward move did not happen. Commit that fact before turning.
+  S.gpsProbe=nil;save("GPS CHECK","Probe direction blocked",true)
   assert(turtle.turnRight(),"Turn failed")
  end
  error("No clear direction for GPS calibration",0)
@@ -1715,6 +1759,30 @@ local function earlyReturn(job)
  end
  local f=e.route
  local function between(v,a,b)return v>=math.min(a,b)and v<=math.max(a,b)end
+ -- Existing workers updated after the old calibration bug may already
+ -- stand one horizontal block off a committed independent return leg.
+ -- The host reserved a one-block margin for every such leg. Correct only
+ -- within that margin and only at the leg's valid height; never reroute.
+ if f then
+  local a,b,c,d
+  if e.phase=="ASCEND"and between(P.y,f.from.y,f.y)then a,b,c,d=f.from.x,f.from.x,f.from.z,f.from.z
+  elseif e.phase=="FIRST"and P.y==f.y then
+   if f.axis=="x"then a,b,c,d=f.from.x,park.x,f.from.z,f.from.z
+   else a,b,c,d=f.from.x,f.from.x,f.from.z,park.z end
+  elseif e.phase=="SECOND"and P.y==f.y then
+   if f.axis=="x"then a,b,c,d=park.x,park.x,f.from.z,park.z
+   else a,b,c,d=f.from.x,park.x,park.z,park.z end
+  elseif e.phase=="DESCEND"and P.y>park.y+1 and between(P.y,park.y,f.y)and not(S.parkDetour and S.parkDetour.serial==S.serial)then
+   a,b,c,d=park.x,park.x,park.z,park.z
+  end
+  if a then
+   local x=math.max(math.min(a,b),math.min(math.max(a,b),P.x))
+   local z=math.max(math.min(c,d),math.min(math.max(c,d),P.z))
+   if math.abs(x-P.x)+math.abs(z-P.z)==1 then
+    checkGPS();horiz(x,z);checkGPS();save("RETURNING","Corrected old one-block calibration drift on reserved return lane",true)
+   end
+  end
+ end
  if e.phase=="ASCEND"then
   assert(P.x==f.from.x and P.z==f.from.z and between(P.y,f.from.y,f.y),"Outside return ascent")
   vertical(f.y);checkGPS();stage("FIRST","Flying independently to depot")
@@ -1947,7 +2015,7 @@ local function gpsFailure(err)
 end
 local function retryDelay(err)
  local s=tostring(err)
- if gpsFailure(s)then return 1 end
+ if gpsFailure(s) or s:find("GPS calibration return blocked",1,true)then return 1 end
  if s:find("Depot path waiting:",1,true)then return 5 end
  -- Other transient failures keep the existing two-second backoff.
  if s:find("Movement blocked at ",1,true)
@@ -1960,6 +2028,7 @@ end
 local function auditPark(poll)
  assert(S.stageDone and not S.load and S.serial<poll.serial,"Park check requires a completed previous phase")
  assert(eq(park,poll.park),"Park assignment mismatch")
+ if S.gpsProbe then calibrate()end
  P=locate()
  if not eq(P,park)then sleep(.2);assert(eq(P,locate()),"Uncertain GPS: inconsistent park position")end
  local reply=request("parkcheck",{serial=poll.serial,pos=P},true)
@@ -1971,7 +2040,7 @@ local function auditPark(poll)
   local need=math.abs(safeY-P.y)+math.abs(safeY-park.y)+math.abs(P.x-park.x)+math.abs(P.z-park.z)+4
   assert(fuel()>=need,"Refuel before park correction")
   save("RE-PARKING","Returning to "..C.pos(park),true)
-  vertical(safeY);checkGPS();calibrate();horiz(park.x,park.z);checkGPS()
+  vertical(safeY);checkGPS();if not heading then calibrate()end;horiz(park.x,park.z);checkGPS()
   vertical(park.y);checkGPS();assert(eq(P,park),"Park verification failed")
   save("PARKED","GPS park corrected",true)
   request("parkcheck",{serial=poll.serial,pos=P},true)
@@ -2005,7 +2074,7 @@ local function loop()
     if ok and eq(P,park) then blocked=false;retryAt=nil
     elseif not ok then
      heading=nil;local found,actual=pcall(locate);if found then P=actual end
-     local delay=gpsFailure(err)and 1 or 2;save("BLOCKED","Retry in "..delay.."s: Park correction: "..tostring(err));sleep(delay)
+     local delay=retryDelay(err)or 2;save("BLOCKED","Retry in "..delay.."s: Park correction: "..tostring(err));sleep(delay)
     end
    end
    if poll and poll.status=="GO"and not pauseRequested and blocked and retryAt and os.clock()>=retryAt then
@@ -2083,7 +2152,7 @@ local function loop()
      if poll.phase=="LOAD"or poll.phase=="CLEANUP"then meterStart(poll.job)
      elseif poll.earlyBuild and poll.phase=="BUILD"then meterStart(poll.job+1)end
      if not S.stageDone then
-      if not heading then calibrate()end
+      if not heading or S.gpsProbe then calibrate()end
       S.status=poll.phase;local q=jobs[poll.job];S.detail="Wave "..poll.job..(q and(" | "..q.n.." blocks")or"");send(true)
       doPhase(poll);S.stageDone=true;save("SYNC WAIT","Phase complete; waiting for group",true)
      end
@@ -2095,7 +2164,7 @@ local function loop()
      -- locate (which could block another five seconds). The next attempt
      -- always recalibrates from a fresh, validated fix before movement.
      local keep=false
-     if not gpsFailure(err)then local found,actual=pcall(locate);if found then keep=tostring(err):find("Depot path waiting:",1,true)and P and eq(P,actual);P=actual end end
+     if not gpsFailure(err)then local found,actual=pcall(locate);if found then keep=not S.gpsProbe and (tostring(err):find("Depot path waiting:",1,true)or tostring(err):find("Movement blocked at ",1,true))and P and eq(P,actual);P=actual end end
      if not keep then heading=nil end
      blocked=not interrupted
      local delay=blocked and retryDelay(err)or nil

@@ -692,3 +692,18 @@ unrelated or distant GPS position is not moved automatically. No foreign
 dock lease or staged materials are released. If both exits are occupied,
 the worker waits without moving. Update both host and workers; remote
 and all saved progress remain unchanged.
+
+### Restart-safe GPS heading calibration
+
+Each heading probe records its exact original GPS position before the
+test movement. If reversing that single movement is blocked, the worker
+waits and retries the reverse after one second instead of repeatedly
+probing from a shifted position. A restart during the test resumes the
+same checkpoint. An uncertain GPS reading never invents a direction;
+the original position is verified before construction or flight resumes.
+Ordinary blocked movement retains an already known heading when GPS
+confirms the precise reported position. Only workers need this update.
+For workers already displaced by the older bug, a single horizontal block
+outside a legacy reserved independent return leg can be corrected back
+inside that leg's existing safety margin at its validated height. Larger
+deviations still require inspection.
