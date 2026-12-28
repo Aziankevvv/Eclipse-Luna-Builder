@@ -1683,10 +1683,11 @@ local function dockConfig(slot)
  return{pickup=d.pickup,sources=sources}
 end
 local function samePos(a,b)return a and b and a.x==b.x and a.y==b.y and a.z==b.z end
-local function freshParkGPS(id,idx,serial)
+local function freshGPS(id,serial,pos)
  local r=S.reports[id]
- return r and r.serial==serial and lastSeen[id]and os.clock()-lastSeen[id]<10 and samePos(r.pos,S.parks[idx])
+ return r and r.serial==serial and lastSeen[id]and os.clock()-lastSeen[id]<10 and samePos(r.pos,pos)
 end
+local function freshParkGPS(id,idx,serial)return freshGPS(id,serial,S.parks[idx])end
 -- Reconcile only an unfinished independent BUILD left by the old broken
 -- serializer. A parked worker may have saved LOAD after an acknowledgement
 -- that the host failed to save. A durable dock lease is also evidence that
@@ -2042,15 +2043,53 @@ local function onMessage(id,m)
   if (S.lastReturned[id]or 0)>=serial then reply(id,{kind="return_done_reply",serial=serial,status="OK"});return end
   assert(serial==S.serial and S.ready[id]~=nil and handoffEnabled(),"Wrong return phase")
   local slot=dockSlot(id);local ret=S.returnLeases[slot]
-  assert(ret and ret.id==id and ret.serial==serial and (S.lastReleased[id]or 0)>=serial,"No matching outbound lane")
   assert(samePos(m.pos,S.parks[idx]),"Return must reach assigned GPS park")
-  S.returnLeases[slot]=nil;S.lastReturned[id]=serial;persist()
+  local normal=ret and ret.id==id and ret.serial==serial and (S.lastReleased[id]or 0)>=serial
+  if normal then S.returnLeases[slot]=nil
+  else
+   -- Recovery of the old unsaved handoff, ONLY during the remaining legacy
+   -- independent BUILD. The worker's durable HANDOFF_RETURN state plus a
+   -- current GPS report at its own park proves it is no longer on the lane.
+   assert(S.active and earlyEnabled()and step().kind=="BUILD"and not S.acks[id]and not S.earlyFlights[id]and (S.lastReleased[id]or 0)<=serial,"No matching outbound lane")
+   if not freshParkGPS(id,idx,serial)then reply(id,{kind="return_done_reply",serial=serial,status="WAIT",detail="Waiting for current return GPS at own park"});return end
+   for n,l in pairs(S.dockLeases or {})do if l.id==id then assert(n==slot and l.serial==serial,"Conflicting dock lease")end end
+   for n,l in pairs(S.returnLeases)do if l.id==id then assert(n==slot and l.serial==serial,"Conflicting outbound lease")end end
+   local l=leaseFor(slot)
+   if l and l.id==id then
+    local batch=batchFor(slot);assert(not batch or batch.status=="READY","Saved dock batch still pending")
+    local contents=M.list(dockInfo(slot).pickup);for i=1,16 do assert(not contents[i],"Saved dock still contains staged materials")end
+    S.dockLeases[slot]=nil
+   end
+   if ret and ret.id==id then S.returnLeases[slot]=nil end
+   -- A newer worker's lease is untouched. No cargo is restaged; the worker
+   -- still performs the existing exact manifest check before early_ready.
+   S.earlyParked[id]=serial;S.lastReleased[id]=serial
+  end
+  S.lastReturned[id]=serial;persist()
   reply(id,{kind="return_done_reply",serial=serial,status="OK"});return
  end
  local released=S.lastReleased[id]or 0
  if m.kind=="release"and serial<=released then reply(id,{kind="release_reply",serial=serial,status="OK"});return end
  assert(serial==S.serial and S.ready[id]~=nil and not S.acks[id],"Wrong dock phase")
  local p=step()
+ if S.active and earlyEnabled()and p.kind=="BUILD"and m.kind=="release"and m.early and handoffEnabled()and not S.earlyFlights[id]then
+  local slot=dockSlot(id);local d=dockInfo(slot);local l=leaseFor(slot);local ret=S.returnLeases[slot]
+  if not(l and l.id==id and ret and ret.id==id and ret.serial==serial and S.earlyParked[id]==serial)then
+   local exitY=math.max(d.pos.y,S.parks[idx].y)+2+2*(slot-1);local exit={x=d.pos.x,y=exitY,z=d.pos.z-1}
+   assert(samePos(m.pos,exit),"Handoff recovery requires exact dock exit")
+   if not freshGPS(id,serial,exit)or ret and ret.id~=id then reply(id,{kind="release_reply",serial=serial,status="WAIT",detail="Waiting for verified exit and clear outbound lane"});return end
+   for n,v in pairs(S.returnLeases)do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting outbound lease")end end
+   for n,v in pairs(S.dockLeases or {})do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting dock lease")end end
+   S.earlyParked[id]=serial
+   if not ret then S.returnLeases[slot]={id=id,serial=serial}end
+   if not(l and l.id==id)then
+    -- Dock was already released or its old record was lost. Never touch
+    -- someone else's chest contents. Reserve just this outbound lane.
+    S.lastReleased[id]=serial;persist();reply(id,{kind="release_reply",serial=serial,status="OK"});return
+   end
+   persist() -- normal release below still validates the worker's own batch
+  end
+ end
  local earlyLoad=earlyEnabled()and p.kind=="BUILD"and S.earlyParked[id]==serial and not S.earlyFlights[id]
  if not earlyLoad and earlyEnabled()and p.kind=="BUILD"then
   earlyLoad=restoreEarlyPark(id,idx,serial,m.kind=="lease")
@@ -2139,7 +2178,7 @@ local function handle(id,m)
  local ok,err=pcall(onMessage,id,m)
  if not ok then
   local kind=({early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
-  if kind then local msg=tostring(err);local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
+  if kind then local msg=tostring(err):gsub("^.-%.lua:%d+:%s*","");local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end
 end
