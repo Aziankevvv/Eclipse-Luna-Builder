@@ -1205,16 +1205,21 @@ local function parkDescent()
  end
  S.parkDetour=nil;save("RETURNING","Parking detour complete",true)
 end
-local function dockExit()
+local function dockExit(allowRear)
  local goal={x=D.x,y=returnFlight,z=D.z}
- if P.x==D.x and P.z==D.z-1 and P.y==returnFlight then S.dockOutDetour=nil;return end
+ if P.x==D.x and P.y==returnFlight and (P.z==D.z-1 or allowRear and P.z==D.z+1)then S.dockOutDetour=nil;return end
  local function finish()
   checkGPS();local ok,why=pcall(horiz,D.x,D.z-1)
   if not ok then
    if tostring(why):find("Movement blocked at ",1,true)then
-    checkGPS();error("Depot path waiting: outbound exit occupied; waiting here",0)
-   end
-   error(why,0)
+    if allowRear then
+     local rear,err=pcall(horiz,D.x,D.z+1)
+     if not rear then
+      if not tostring(err):find("Movement blocked at ",1,true)then error(err,0)end
+      checkGPS();error("Depot path waiting: both outbound exits occupied",0)
+     end
+    else checkGPS();error("Depot path waiting: outbound exit occupied; waiting here",0)end
+   else error(why,0)end
   end
   checkGPS();S.dockOutDetour=nil
  end
@@ -1229,8 +1234,12 @@ local function dockExit()
   if not tostring(err):find("Movement blocked at ",1,true)or not D.handoff then error(err,0)end
   S.dockOutDetour={serial=S.serial,slot=D.slot};save("RETURNING","Dock exit obstructed",true)
  end
+ -- If a blocked upper column is bypassed at the rear, do not require
+ -- re-entering that column before releasing: the rear is itself an exit.
+ if allowRear then goal.z=D.z+1 end
  depotSearch(goal,function(q)return q.x==D.x and q.z>=D.z and q.z<=D.z+2 and q.y>=D.y and q.y<=returnFlight end)
- finish();save("RETURNING","Dock exit verified",true)
+ if not allowRear then finish()else S.dockOutDetour=nil end
+ save("RETURNING","Dock exit verified",true)
 end
 -- Each park row owns a separate altitude and odd-X corridor, outside
 -- the even-X park columns. Dock descent is vertical at Z+8 only.
@@ -1262,6 +1271,9 @@ local function localRoute(inbound)
   descendDock()
  else
   if P.z==D.z then horiz(P.x,aisleZ)end
+  -- With a rear exit, cross the loading row at a different X than
+  -- the obstructed front exit (including the dock/aisle-X coincidence).
+  if D.handoff and P.z>D.z and aisleX==D.x then aisleX=park.x end
   if P.z~=park.z then horiz(aisleX,P.z);horiz(aisleX,park.z)end
   horiz(park.x,park.z);parkDescent()
  end
@@ -1497,9 +1509,42 @@ end
 -- lower lane while the next worker approaches on the higher one.
 local function handoffReturn()
  if S.load.phase=="HANDOFF"then
-  checkGPS();assert(P.x==D.x and P.z==D.z-1 and P.y==returnFlight,"Handoff requires clear dock exit")
-  assert(request("release",{serial=S.serial,early=true,pos=P}).status=="OK")
-  S.load.phase="HANDOFF_RETURN";save("LOADED","Dock released; returning on lower lane",true)
+  checkGPS()
+  local function atExit()
+   return P.x==D.x and P.y==returnFlight and (P.z==D.z-1 or S.load.rearExit and P.z==D.z+1)
+  end
+  if not atExit()then
+   -- Do not keep asserting a checkpoint mismatch after a restart.
+   -- The host verifies ownership/current GPS before any repair movement.
+   send(true)
+   local r=request("handoff_resume",{serial=S.serial,pos=P})
+   if r.status=="PARKED"then
+    assert(eq(P,park));assert(request("return_done",{serial=S.serial,pos=P}).status=="OK")
+    S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","Recovered parked handoff",true);return true
+   elseif r.status=="RELEASED"then
+    S.load.phase="HANDOFF_RETURN";save("LOADED","Dock already released; returning on lower lane",true)
+   elseif r.status=="LOW"then
+    S.load.handoffLow=true;save("RETURNING","Recovered low depot handoff",true)
+    lowDepotPark();assert(request("return_done",{serial=S.serial,pos=P}).status=="OK")
+    S.load=nil;useDock(nil);S.loadCompletedSerial=S.serial;save("LOADED","Recovered parked handoff",true);return true
+   else
+    assert(r.status=="GRANTED"and r.rearExit,"Invalid handoff repair")
+    S.load.rearExit=true;save("RETURNING","Recovering assigned dock exit",true)
+    if P.x==D.x and P.z>=D.z and P.z<=D.z+2 and P.y<=returnFlight then dockExit(true)
+    else
+     local goal={x=D.x,y=returnFlight,z=D.z+1}
+     depotSearch(goal,function(q)
+      return math.abs(q.x-D.x)<=1 and math.abs(q.z-D.z)<=2 and q.y>=returnFlight-1 and q.y<=returnFlight+1
+     end)
+    end
+   end
+  end
+  if S.load.phase=="HANDOFF"then
+   assert(atExit(),"Handoff recovery did not reach assigned exit")
+   checkGPS();send(true)
+   assert(request("release",{serial=S.serial,early=true,pos=P,rearExitCap=S.load.rearExit and 1 or nil}).status=="OK")
+   S.load.phase="HANDOFF_RETURN";save("LOADED","Dock released; returning on lower lane",true)
+  end
  end
  if S.load.phase=="HANDOFF_RETURN"then
   travelPark();checkGPS()
@@ -1511,7 +1556,7 @@ local function yieldDock(loadJob)
  assert(D.handoff and S.load and S.load.dock,"Missing evacuation dock")
  if S.load.phase=="YIELD_EXIT"then
   if S.load.lowRescue then lowDepotPark()
-  else dockExit()end
+  else dockExit(S.load.rearExit)end
   S.load.phase="YIELD_RETURN";save("RETURNING","Evacuating orphaned dock without touching chest",true)
  end
  if S.load.phase=="YIELD_RETURN"then
@@ -1542,7 +1587,7 @@ local function loadPhase(cleanup,loadJob)
   useDock(S.load.dock)
  else assert(not S.load.dock,"Host downgraded during dock trip");useDock(nil)end
  if grant.status=="YIELD"then
-  assert(D.handoff,"Invalid evacuation grant");S.load.lowRescue=grant.lowRescue or nil;S.load.phase="YIELD_EXIT";save("RETURNING","Reserved dock evacuation",true)
+  assert(D.handoff,"Invalid evacuation grant");S.load.lowRescue=grant.lowRescue or nil;S.load.rearExit=grant.rearExit or nil;S.load.phase="YIELD_EXIT";save("RETURNING","Reserved dock evacuation",true)
   yieldDock(loadJob);return loadPhase(cleanup,loadJob)
  end
  if S.load.phase=="IN"then
@@ -1584,8 +1629,9 @@ local function loadPhase(cleanup,loadJob)
    S.load.departed=true;save("LOADED","Returning to group park",true)
   end
   if D.handoff then
-   assert(request("exitlane",{serial=S.serial}).status=="GRANTED")
-   dockExit()
+   local r=request("exitlane",{serial=S.serial,rearExitCap=1});assert(r.status=="GRANTED")
+   if r.rearExit and not S.load.rearExit then S.load.rearExit=true;save("LOADED","Rear exit reserved",true)end
+   dockExit(S.load.rearExit)
    S.load.phase="HANDOFF";save("LOADED","Dock column clear",true)
    handoffReturn();return
   else travelPark();S.load.phase="RELEASE";save("LOADED","Park reached",true)end

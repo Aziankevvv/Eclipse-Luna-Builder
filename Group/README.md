@@ -678,3 +678,17 @@ or parking cell is occupied, it waits at the adjacent free cell and retries
 after five seconds. The detour checkpoint survives interruption; restarting
 the worker is not needed to retry. Once verified, the worker continues
 normally. No changes to the host routes, depot assignments or Pocket.
+
+### Reserved rear dock exit and handoff recovery
+
+The 16-dock lower return lane now allows either the original front exit
+or the rear exit on its assigned chest X and return height. The rear is
+used only when the direct front exit is obstructed, or to continue a
+verified interrupted detour. The host checks the worker's own return-lane
+reservation and fresh GPS before releasing the rear exit, then waits for
+the normal exact-park acknowledgement. A legacy HANDOFF checkpoint that
+no longer matches the physical position requests a verified repair; an
+unrelated or distant GPS position is not moved automatically. No foreign
+dock lease or staged materials are released. If both exits are occupied,
+the worker waits without moving. Update both host and workers; remote
+and all saved progress remain unchanged.

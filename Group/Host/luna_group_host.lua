@@ -2138,6 +2138,35 @@ local function onMessage(id,m)
   local limit,rear=cruiseLimit(id,idx,p,m.pos)
   result("OK",limit,"Convoy rear "..rear.." / "..p.length);return
  end
+ if m.kind=="handoff_resume"then
+  local function result(status,detail)reply(id,{kind="handoff_resume_reply",serial=serial,status=status,detail=detail,rearExit=status=="GRANTED"or nil})end
+  local phase=step().kind;local legacy=earlyEnabled()and phase=="BUILD"
+  assert(serial==S.serial and S.ready[id]~=nil and handoffEnabled()and (phase=="LOAD"or phase=="CLEANUP"or legacy)and not S.acks[id]and not S.earlyFlights[id],"Wrong handoff repair phase")
+  if not S.active then result("WAIT","Paused by host");return end
+  local park=S.parks[idx];local slot=dockSlot(id);local d=dockInfo(slot);local own=leaseFor(slot);local ret=S.returnLeases[slot];local q=m.pos
+  assert(type(q)=="table"and C.integer(q.x)and C.integer(q.y)and C.integer(q.z),"Invalid handoff GPS")
+  if not freshGPS(id,serial,q)then result("WAIT","Waiting for verified handoff GPS");return end
+  if samePos(q,park)and (legacy or S.lastReleased[id]==serial)then result("PARKED","Already at assigned park");return end
+  if S.lastReleased[id]==serial and ret and ret.id==id and ret.serial==serial then result("RELEASED","Dock already released");return end
+  if ret and (ret.id~=id or ret.serial~=serial or ret.yield)then result("WAIT","Waiting for own outbound lane");return end
+  for n,v in pairs(S.dockLeases or {})do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting handoff dock lease")end end
+  for n,v in pairs(S.returnLeases)do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting handoff return lease")end end
+  local exitY=math.max(d.pos.y,park.y)+2+2*(slot-1)
+  local low=legacy and q.x>=S.origin.x-23 and q.x<=S.origin.x+9 and q.z>=S.dock.z-9 and q.z<=S.dock.z+2 and q.y>=S.dock.y and q.y<=park.y+1
+  if low then
+   for _,v in pairs(S.returnLeases)do if v.lowRescue and v.id~=id then result("WAIT","Another Turtle clearing depot");return end end
+   if own and own.id==id then
+    local batch=batchFor(slot);assert(not batch or batch.status=="READY","Own dock batch still pending")
+    local contents=M.list(d.pickup);for i=1,16 do assert(not contents[i],"Own dock still contains staged materials")end
+   end
+   S.returnLeases[slot]={id=id,serial=serial,lowRescue=true,rearExit=true};persist();result("LOW","Recover from low depot to own park");return
+  end
+  local near=math.abs(q.x-d.pos.x)<=1 and math.abs(q.z-d.pos.z)<=2 and math.abs(q.y-exitY)<=1
+  local column=own and own.id==id and q.x==d.pos.x and q.z>=d.pos.z and q.z<=d.pos.z+2 and q.y>=d.pos.y and q.y<=exitY
+  assert(near or column,"Handoff GPS outside assigned exit; inspect actual position")
+  assert(legacy or own and own.id==id,"No matching handoff dock lease")
+  S.returnLeases[slot]={id=id,serial=serial,rearExit=true};persist();result("GRANTED","Recovered assigned outbound lane");return
+ end
  if m.kind=="yield_done"then
   assert(serial==S.serial and S.ready[id]~=nil and handoffEnabled()and earlyEnabled()and step().kind=="BUILD","Wrong dock-yield phase")
   assert(samePos(m.pos,S.parks[idx]),"Yield must reach own GPS park")
@@ -2205,19 +2234,20 @@ local function onMessage(id,m)
     if r.lowRescue and r.id~=id then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Another Turtle clearing depot"});return end
    end end
    S.returnLeases[slot]={id=id,serial=serial,yield=true,lowRescue=low or nil};persist()
-   reply(id,{kind="lease_reply",serial=serial,status="YIELD",lowRescue=low or nil,detail="Clear orphaned dock without touching chest",dock={slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z,layout=16,handoff=true}});return
+   reply(id,{kind="lease_reply",serial=serial,status="YIELD",lowRescue=low or nil,rearExit=true,detail="Clear orphaned dock without touching chest",dock={slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z,layout=16,handoff=true}});return
   end
  end
  if S.active and earlyEnabled()and p.kind=="BUILD"and m.kind=="release"and m.early and handoffEnabled()and not S.earlyFlights[id]then
   local slot=dockSlot(id);local d=dockInfo(slot);local l=leaseFor(slot);local ret=S.returnLeases[slot]
   if not(l and l.id==id and ret and ret.id==id and ret.serial==serial and S.earlyParked[id]==serial)then
-   local exitY=math.max(d.pos.y,S.parks[idx].y)+2+2*(slot-1);local exit={x=d.pos.x,y=exitY,z=d.pos.z-1}
+   local exitY=math.max(d.pos.y,S.parks[idx].y)+2+2*(slot-1);local exit={x=d.pos.x,y=exitY,z=d.pos.z-1};if m.rearExitCap==1 and samePos(m.pos,{x=d.pos.x,y=exitY,z=d.pos.z+1})then exit.z=d.pos.z+1 end
    assert(samePos(m.pos,exit),"Handoff recovery requires exact dock exit")
    if not freshGPS(id,serial,exit)or ret and ret.id~=id then reply(id,{kind="release_reply",serial=serial,status="WAIT",detail="Waiting for verified exit and clear outbound lane"});return end
    for n,v in pairs(S.returnLeases)do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting outbound lease")end end
    for n,v in pairs(S.dockLeases or {})do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting dock lease")end end
    S.earlyParked[id]=serial
-   if not ret then S.returnLeases[slot]={id=id,serial=serial}end
+   if not ret then S.returnLeases[slot]={id=id,serial=serial,rearExit=m.rearExitCap==1 or nil}end
+   if m.rearExitCap==1 then S.returnLeases[slot].rearExit=true end
    if not(l and l.id==id)then
     -- Dock was already released or its old record was lost. Never touch
     -- someone else's chest contents. Reserve just this outbound lane.
@@ -2262,7 +2292,9 @@ local function onMessage(id,m)
   assert(handoffEnabled(),"No separate outbound lane")
   local ret=S.returnLeases[slot]
   if not ret then S.returnLeases[slot]={id=id,serial=serial};persist();ret=S.returnLeases[slot]end
-  reply(id,{kind="exitlane_reply",serial=serial,status=ret.id==id and ret.serial==serial and"GRANTED"or"WAIT",detail="Waiting for clear outbound dock lane"});return
+  local granted=ret.id==id and ret.serial==serial and not ret.yield
+  if granted and m.rearExitCap==1 and not ret.rearExit then ret.rearExit=true;persist()end
+  reply(id,{kind="exitlane_reply",serial=serial,status=granted and"GRANTED"or"WAIT",rearExit=granted and ret.rearExit or nil,detail="Waiting for clear outbound dock lane"});return
  end
  if m.kind=="release"then
   if m.early then
@@ -2270,7 +2302,9 @@ local function onMessage(id,m)
    local ret=S.returnLeases[slot]
    assert(ret and ret.id==id and ret.serial==serial,"No matching outbound lane")
    local exitY=math.max(d.pos.y,S.parks[idx].y)+2+2*(slot-1)
-   assert(samePos(m.pos,{x=d.pos.x,y=exitY,z=d.pos.z-1}),"Worker has not cleared the dock column")
+   local rear=ret.rearExit and m.rearExitCap==1 and samePos(m.pos,{x=d.pos.x,y=exitY,z=d.pos.z+1})
+   assert(samePos(m.pos,{x=d.pos.x,y=exitY,z=d.pos.z-1})or rear,"Worker has not cleared the dock column")
+   if rear and not freshGPS(id,serial,m.pos)then reply(id,{kind="release_reply",serial=serial,status="WAIT",detail="Verifying rear exit GPS"});return end
   elseif handoffEnabled()then error("Split dock must use verified early handoff",0)end
   assert(not batch or batch.status=="READY","Pending batch")
   if not batch then M.clearStage(cfg)else local contents=M.list(d.pickup);for i=1,16 do assert(not contents[i],"Staged materials still in dock")end end
@@ -2315,7 +2349,7 @@ local function handle(id,m)
  if not indexOf(id)or type(m)~="table"then return end
  local ok,err=pcall(onMessage,id,m)
  if not ok then
-  local kind=({yield_done="yield_done_reply",stage_request="stage_request_reply",stage_done="stage_done_reply",early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  local kind=({handoff_resume="handoff_resume_reply",yield_done="yield_done_reply",stage_request="stage_request_reply",stage_done="stage_done_reply",early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
   if kind then local msg=tostring(err):gsub("^.-%.lua:%d+:%s*","");local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end
