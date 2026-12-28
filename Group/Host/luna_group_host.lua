@@ -1937,7 +1937,18 @@ local function onMessage(id,m)
   elseif m.kind=="early_park"then
    assert(samePos(m.pos,park),"Return must reach assigned GPS park")
    if S.earlyParked[id]~=serial then
-    local f=S.earlyFlights[id];assert(f and f.serial==serial,"Missing return lease")
+    local f=S.earlyFlights[id]
+    if f then
+     assert(f.serial==serial,"Wrong return lease")
+    else
+     -- A resumed worker may already be parked even if the host checkpoint
+     -- lacks its return lease. Require a current matching GPS status, never
+     -- release a different worker's lease or grant movement from stale data.
+     local r=S.reports[id]
+     if not(r and r.serial==serial and lastSeen[id]and os.clock()-lastSeen[id]<10 and samePos(r.pos,park))then
+      result("WAIT","Missing return lease; waiting for current park GPS");return
+     end
+    end
     S.earlyFlights[id]=nil;S.earlyParked[id]=serial;persist()
    end
    result("OK","At depot");return
