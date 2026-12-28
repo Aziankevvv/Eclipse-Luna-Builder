@@ -1647,7 +1647,7 @@ local function canReturn(from,park,y,axis)
 end
 local function advance()
  for _,id in ipairs(S.ids)do if not S.acks[id]then return end end
- assert(not S.lease and not next(S.dockLeases or {})and not next(S.returnLeases)and not next(S.earlyFlights),"Cannot advance while a loading or return lane lease is held")
+ assert(not S.lease and not next(S.dockLeases or {})and not next(S.returnLeases)and not next(S.earlyFlights)and not S.depotSweep,"Cannot advance while a loading or return lane lease is held")
  local wasActive=S.active
  local finishedStep=step();local finished=finishedStep.kind
  local earlyFinished=finished=="BUILD"and earlyEnabled()
@@ -2138,6 +2138,63 @@ local function onMessage(id,m)
   local limit,rear=cruiseLimit(id,idx,p,m.pos)
   result("OK",limit,"Convoy rear "..rear.." / "..p.length);return
  end
+ if m.kind=="legacy_loaded"then
+  local function result(status,detail,y)reply(id,{kind="legacy_loaded_reply",serial=serial,status=status,detail=detail,y=y})end
+  assert(earlyEnabled()and step().kind=="BUILD"and handoffEnabled()and serial==S.serial and m.nextJob==S.job+1 and m.cargoCap==1 and S.ready[id]~=nil and not S.acks[id],"Wrong fully loaded recovery phase")
+  if not S.active then result("WAIT","Paused by host");return end
+  local q=m.pos;local park=S.parks[idx];local slot=dockSlot(id);local d=dockInfo(slot)
+  assert(type(q)=="table"and C.integer(q.x)and C.integer(q.y)and C.integer(q.z),"Invalid recovery GPS")
+  local function inside(v)
+   return v and C.integer(v.x)and C.integer(v.y)and C.integer(v.z)and v.x>=S.origin.x-23 and v.x<=S.origin.x+9 and v.z>=S.dock.z-9 and v.z<=S.dock.z+2 and v.y>=S.dock.y and v.y<=S.origin.y+64
+  end
+  assert(inside(q),"Recovery outside compact depot")
+  if not freshGPS(id,serial,q)then result("WAIT","Waiting for fresh loaded-worker GPS");return end
+  if S.earlyFlights[id]then result("DEFER","Finish saved independent return first");return end
+  local own=leaseFor(slot);local ret=S.returnLeases[slot]
+  for n,v in pairs(S.dockLeases or {})do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting loaded recovery dock lease")end end
+  for n,v in pairs(S.returnLeases)do if v.id==id then assert(n==slot and v.serial==serial,"Conflicting loaded recovery return lease")end end
+  -- Never destroy staged or uncertain materials, even if the worker has
+  -- a full inventory. A peer's dock or lane is completely untouched.
+  if own and own.id==id then
+   local batch=batchFor(slot)
+   if batch and batch.status~="READY"then result("DEFER","Own dock stage still pending");return end
+   local contents=M.list(d.pickup)
+   for i=1,16 do if contents[i]then result("DEFER","Own staged materials still present");return end end
+  end
+  if samePos(q,park)then
+   if own and own.id==id then S.dockLeases[slot]=nil end
+   if ret and ret.id==id then S.returnLeases[slot]=nil end
+   if S.depotSweep and S.depotSweep.id==id then S.depotSweep=nil end
+   S.earlyParked[id]=serial;S.lastReleased[id]=serial;S.lastReturned[id]=serial
+   persist();result("PARKED","Verified loaded cargo at own park");return
+  end
+  local sweep=S.depotSweep
+  if sweep then
+   assert(sweep.serial==serial,"Old depot recovery lease")
+   if sweep.id~=id then result("WAIT","Another loaded Turtle returning to park");return end
+   persist();result("MOVE","Resume reserved depot recovery",sweep.y);return
+  end
+  -- Do not reinterpret a live build or a normal refill. Only the last
+  -- three uncommitted workers of the legacy wave may use this broad
+  -- rescue route, once all remaining workers are physically at depot.
+  local count=0
+  for _,peer in ipairs(S.ids)do
+   if S.earlyPrepared[peer]==S.job+1 and S.acks[peer]then count=count+1
+   else
+    local r=S.reports[peer]
+    if S.earlyFlights[peer]or not r or r.serial~=serial or not lastSeen[peer]or os.clock()-lastSeen[peer]>=10 or not inside(r.pos)then
+     result("DEFER","Other workers still returning or offline");return
+    end
+   end
+  end
+  if count<#S.ids-3 then result("DEFER","Normal refill schedule still active");return end
+  S.depotSweep={id=id,serial=serial,y=q.y};persist();result("MOVE","Reserved one loaded-worker depot recovery",q.y);return
+ end
+ -- During that exclusive rescue, a peer may complete its existing
+ -- acknowledgements, but no new conflicting movement grant is created.
+ if S.depotSweep and S.depotSweep.id~=id and (m.kind=="lease"or m.kind=="exitlane"or m.kind=="handoff_resume")then
+  reply(id,{kind=m.kind.."_reply",serial=serial,status="WAIT",detail="Another loaded Turtle returning to park"});return
+ end
  if m.kind=="handoff_resume"then
   local function result(status,detail)reply(id,{kind="handoff_resume_reply",serial=serial,status=status,detail=detail,rearExit=status=="GRANTED"or nil})end
   local phase=step().kind;local legacy=earlyEnabled()and phase=="BUILD"
@@ -2349,7 +2406,7 @@ local function handle(id,m)
  if not indexOf(id)or type(m)~="table"then return end
  local ok,err=pcall(onMessage,id,m)
  if not ok then
-  local kind=({handoff_resume="handoff_resume_reply",yield_done="yield_done_reply",stage_request="stage_request_reply",stage_done="stage_done_reply",early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
+  local kind=({legacy_loaded="legacy_loaded_reply",handoff_resume="handoff_resume_reply",yield_done="yield_done_reply",stage_request="stage_request_reply",stage_done="stage_done_reply",early_route="early_route_reply",early_park="early_park_reply",early_ready="early_ready_reply",skipload="skipload_reply",exitlane="exitlane_reply",return_done="return_done_reply",pace="pace_reply",parkcheck="parkcheck_reply",config="config_reply",setup_arrived="setup_arrived_reply",ready="ready_reply",ack="ack_reply",lease="lease_reply",supply="supply_reply",release="release_reply",recover="recover_reply"})[m.kind]
   if kind then local msg=tostring(err):gsub("^.-%.lua:%d+:%s*","");local retry=msg:find("Cannot list "..dockInfo(dockSlot(id)).pickup,1,true)~=nil
    reply(id,{kind=kind,serial=m.serial,status=retry and"WAIT"or"ERROR",detail=retry and"Shared chest offline; waiting"or msg})end
  end

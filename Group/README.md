@@ -707,3 +707,17 @@ For workers already displaced by the older bug, a single horizontal block
 outside a legacy reserved independent return leg can be corrected back
 inside that leg's existing safety margin at its validated height. Larger
 deviations still require inspection.
+
+### Final legacy-wave loaded recovery
+
+If a worker has the exact next-wave material manifest already on board,
+its own saved park can be reconciled with missing legacy load/return
+acknowledgements. The final three or fewer uncommitted workers may request
+an exclusive compact-depot return once all unfinished workers have fresh
+GPS reports inside the depot and no independent-flight lease remains.
+One worker at a time flies at its recorded altitude to its assigned park;
+the verified cargo is retained. The host checks any owned staging chest
+is empty and never clears another worker's leases or cargo. No build cursor
+or wave acknowledgement is reset. A paused or restarted recovery resumes
+the durable grant. Low fuel is checked again before the next departure.
+Update both host and workers; remote is unchanged.

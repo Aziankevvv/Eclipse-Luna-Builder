@@ -1729,6 +1729,51 @@ local function pacedTravel(p)
  end
  checkGPS();S.paceTravel={serial=S.serial,progress=length};save("MOVE64","Cruise endpoint verified",true)
 end
+-- Recover a fully collected legacy refill without restaging it. The host
+-- alone grants a single late-wave depot recovery route and settles only
+-- this worker's stale records after a fresh GPS fix at its assigned park.
+local function recoverLoadedLegacy(nextJob,cleanup)
+ local saved=S.legacyDepot
+ if not S.expand64From or not S.fullFrom or cleanup or not jobs[nextJob]or jobs[nextJob].n==0 then return false end
+ local need=needFor(nextJob)
+ local correct=pcall(function()manifest(need,counts(),{})end)
+ if not correct then assert(not saved or saved.serial~=S.serial,"Recovered cargo changed");return false end
+ local function inside(q)
+  return q.x>=O.x-23 and q.x<=O.x+9 and q.z>=S.dock.z-9 and q.z<=S.dock.z+2 and q.y>=S.dock.y and q.y<=O.y+64
+ end
+ if not inside(P)then assert(not saved or saved.serial~=S.serial,"Recovery GPS outside depot");return false end
+ checkGPS();send(true)
+ local r=request("legacy_loaded",{serial=S.serial,pos=P,nextJob=nextJob,cargoCap=1})
+ if r.status=="DEFER"then assert(not saved or saved.serial~=S.serial,"Saved depot recovery was not granted");return false end
+ if r.status=="MOVE"then
+  local y=C.integer(r.y);assert(y and y>=S.dock.y and y<=O.y+64,"Invalid recovery altitude")
+  if not saved or saved.serial~=S.serial then
+   S.legacyDepot={serial=S.serial,y=y};save("RETURNING","Reserved single-worker loaded depot recovery",true)
+  else assert(saved.y==y,"Recovery altitude changed")end
+  if not eq(P,park)then
+   assert(fuel()>=math.abs(P.x-park.x)+math.abs(P.y-park.y)+math.abs(P.z-park.z)+12,"Refuel before depot recovery")
+   if S.parkDetour and S.parkDetour.serial==S.serial then parkDescent()
+   elseif P.y<=park.y+1 then lowDepotPark()
+   else
+    if P.x~=park.x or P.z~=park.z then
+     assert(P.y==y,"Recovery must stay on reserved depot altitude")
+     local ok,err=pcall(horiz,park.x,park.z)
+     if not ok then
+      if not tostring(err):find("Movement blocked at ",1,true)then error(err,0)end
+      depotSearch({x=park.x,y=y,z=park.z},function(q)return inside(q)and q.y==y end)
+     end
+    end
+    parkDescent()
+   end
+  end
+  checkGPS();assert(eq(P,park),"Loaded recovery must reach assigned GPS park");manifest(need,counts(),{});send(true)
+  assert(request("legacy_loaded",{serial=S.serial,pos=P,nextJob=nextJob,cargoCap=1}).status=="PARKED")
+ else assert(r.status=="PARKED"and eq(P,park),"Invalid recovered park")end
+ checkGPS();manifest(need,counts(),{})
+ S.load=nil;S.legacyDepot=nil;S.loadCompletedSerial=S.serial;useDock(nil)
+ meterComplete(nextJob);save("LOADED","Recovered verified cargo at assigned park",true)
+ return true
+end
 local function earlyReturn(job)
  local nextJob=job+1;local cleanup=nextJob>#G.jobs
  local e=S.earlyReturn
@@ -1810,7 +1855,9 @@ local function earlyReturn(job)
  end
  if e.phase=="LOAD"then
   local q=jobs[nextJob]
-  if not S.load and (cleanup or q.n==0)and not next(counts())and eq(P,park)and S.loadCompletedSerial~=S.serial then
+  if recoverLoadedLegacy(nextJob,cleanup)then
+   -- Existing cargo reached the verified park without a second transfer.
+  elseif not S.load and (cleanup or q.n==0)and not next(counts())and eq(P,park)and S.loadCompletedSerial~=S.serial then
    checkGPS();assert(request("skipload",{serial=S.serial,pos=P}).status=="OK");S.loadCompletedSerial=S.serial;save("LOADED","No cargo required",true)
   else loadPhase(cleanup,nextJob)end
   checkGPS();assert(eq(P,park),"Refill must end at park")
@@ -1825,6 +1872,7 @@ local function usePreloaded(job,cleanup)
  -- Recheck actual contents after any pause, restart or manual changes.
  -- If they no longer match, the normal dock pipeline safely refills.
  local q=jobs[job];local ok=pcall(manifest,cleanup and{}or needFor(job),counts(),{})
+ if not cleanup and q and q.n>0 and fuel()<cost(job)then ok=false end
  if not ok then S.preloadedJob=nil;meterStart(job);S.loadMeter.have=0;save("READY","Cargo changed; loading normally",true);return false end
  assert(eq(P,park));checkGPS()
  assert(request("skipload",{serial=S.serial,pos=P,preloaded=true}).status=="OK")
