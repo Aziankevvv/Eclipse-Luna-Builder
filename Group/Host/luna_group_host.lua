@@ -23,10 +23,27 @@ function C.load(base)
  if fs.exists(base..".a") or fs.exists(base..".b") then error("Both checkpoint copies invalid: "..base,0) end
  return nil
 end
+-- CC:Tweaked 1.89.2 rejects repeated table references, even acyclic ones.
+-- Serialize an independent tree when a checkpoint contains shared values;
+-- still reject genuine cycles rather than dropping checkpoint data.
+function C.serialize(v)
+ local ok,s=pcall(textutils.serialize,v)
+ if ok then return s end
+ if not tostring(s):find("Cannot serialize table with recursive entries",1,true)then error(s,0)end
+ local stack={}
+ local function copy(x)
+  if type(x)~="table"then return x end
+  assert(not stack[x],"Cyclic checkpoint; refusing unsafe save")
+  stack[x]=true;local out={}
+  for k,y in pairs(x)do out[copy(k)]=copy(y)end
+  stack[x]=nil;return out
+ end
+ return textutils.serialize(copy(v))
+end
 function C.save(base,v)
  v.seq=(v.seq or 0)+1
  local dst=base..(v.seq%2==1 and ".a" or ".b")
- local s=textutils.serialize(v)
+ local s=C.serialize(v)
  local tmp=base..".tmp"
  local f=assert(fs.open(tmp,"w"),"Cannot write checkpoint")
  f.write(tostring(C.hash(s)).."\n"..s); f.close()
@@ -1441,7 +1458,7 @@ if cmd=="positions"then positions();return end
 if cmd=="status"then
  local report={};for k,v in pairs(S)do report[k]=v end
  if S.remote then report.remote={id=S.remote.id,lastNonce=S.remote.lastNonce}end
- print(textutils.serialize(report));return
+ print(C.serialize(report));return
 end
 if cmd=="remote"then
  if A[2]=="off"then S.remote=nil;C.save(base,S);C.save(base,S);print("Remote access disabled");return end
@@ -1502,7 +1519,7 @@ if S.fullFrom and S.docks and #S.docks==16 and not S.earlyFrom and not S.complet
  S.earlyFrom=math.max(G.legacyJobs+1,S.job+1);persist()
 end
 S.earlyFlights=S.earlyFlights or {};S.earlyParked=S.earlyParked or {};S.earlyPrepared=S.earlyPrepared or {}
-local function earlyEnabled()return S.earlyFrom and S.job>=S.earlyFrom and S.job<=#G.jobs and S.docks and #S.docks==16 end
+local function earlyEnabled()return S.earlyFrom and S.job>=S.earlyFrom and(not S.earlyStopFrom or S.job<S.earlyStopFrom)and S.job<=#G.jobs and S.docks and #S.docks==16 end
 
 
 local function handoffEnabled()return S.docks and #S.docks==16 and S.handoffFrom and S.job>=S.handoffFrom end
@@ -1531,6 +1548,15 @@ local function step()
  if S.job>#G.jobs then return {kind="CLEANUP"}end
  if stepsJob~=S.job then stepsCache=G.steps(S.origin,S.parks,S.job,activeRowsFrom(),S.parallel64From,S.paceFrom);stepsJob=S.job end
  return stepsCache[S.step]
+end
+-- Return collectively again. Do not reinterpret a live independent BUILD
+-- barrier: some workers may already be returning or have next-wave cargo.
+-- That wave must finish under its original protocol. All later waves use
+-- the existing synchronized UPBACK / RETURN / PARK convoy phases.
+if not S.earlyStopFrom and not S.complete then
+ local currentIndependent=earlyEnabled()and step().kind=="BUILD"
+ S.earlyStopFrom=currentIndependent and S.job+1 or S.job
+ persist()
 end
 -- Automatic park audit. No flight/transfer phase is abandoned. At a parked
 -- barrier all workers report live GPS before any normal work is granted.
@@ -1915,9 +1941,13 @@ local function onMessage(id,m)
   if not S.active then result("WAIT","Paused by host");return end
   local park=S.parks[idx]
   if m.kind=="early_route"then
-   if S.earlyParked[id]==serial then result("PARKED","Already at assigned park");return end
+   if S.earlyParked[id]==serial then persist();result("PARKED","Already at assigned park");return end
    local saved=S.earlyFlights[id]
-   if saved then assert(saved.serial==serial,"Wrong flight lease");result("GRANTED","Reserved return path",saved);return end
+   if saved then
+    assert(saved.serial==serial,"Wrong flight lease")
+    -- Do not grant a route from RAM after a previous failed disk save.
+    persist();result("GRANTED","Reserved return path",saved);return
+   end
    local q=m.pos
    assert(type(q)=="table"and C.integer(q.x)and C.integer(q.y)and C.integer(q.z),"Invalid return GPS")
    if samePos(q,park)then
@@ -1929,7 +1959,7 @@ local function onMessage(id,m)
    if routes then ceiling=S.origin.y+64;for _,lane in pairs(routes)do ceiling=math.max(ceiling,lane.y)end end
    for y=ceiling+1,255 do for _,axis in ipairs({"z","x"})do
     if canReturn(q,park,y,axis)then
-     local f={serial=serial,from=q,park=park,y=y,axis=axis}
+     local f={serial=serial,from={x=q.x,y=q.y,z=q.z},park={x=park.x,y=park.y,z=park.z},y=y,axis=axis}
      S.earlyFlights[id]=f;persist();result("GRANTED","Reserved return path",f);return
     end
    end end
@@ -1949,9 +1979,9 @@ local function onMessage(id,m)
       result("WAIT","Missing return lease; waiting for current park GPS");return
      end
     end
-    S.earlyFlights[id]=nil;S.earlyParked[id]=serial;persist()
+    S.earlyFlights[id]=nil;S.earlyParked[id]=serial
    end
-   result("OK","At depot");return
+   persist();result("OK","At depot");return
   else
    assert(S.earlyParked[id]==serial and samePos(m.pos,park)and m.nextJob==S.job+1,"Refill must finish at assigned park")
    assert((S.lastReleased[id]or 0)==serial and S.lastReturned[id]==serial,"Refill still has dock lease")
