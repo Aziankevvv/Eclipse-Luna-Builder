@@ -2185,7 +2185,12 @@ local function onMessage(id,m)
  local p=step()
  if S.active and earlyEnabled()and p.kind=="BUILD"and m.kind=="lease"and handoffEnabled()and m.yieldCap==1 and not S.earlyFlights[id]then
   local slot=dockSlot(id);local d=dockInfo(slot);local l=leaseFor(slot);local ret=S.returnLeases[slot]
-  if not(l and l.id==id)and ((ret and ret.yield and ret.id==id and ret.serial==serial)or freshGPS(id,serial,d.pos))then
+  local report=S.reports[id];local q=report and report.pos
+  local low=m.depotRescueCap==1 and q and C.integer(q.x)and C.integer(q.y)and C.integer(q.z)
+   and q.x>=S.origin.x-23 and q.x<=S.origin.x+9 and q.z>=S.dock.z-9 and q.z<=S.dock.z+2
+   and q.y>=S.dock.y and q.y<=S.parks[idx].y+1 and freshGPS(id,serial,q)
+   and not samePos(q,S.parks[idx]) and S.earlyParked[id]~=serial
+  if not(l and l.id==id)and ((ret and ret.yield and ret.id==id and ret.serial==serial)or freshGPS(id,serial,d.pos)or low)then
    -- A stranded old worker physically occupies its dock without an owned
    -- manifest. Evacuate without accessing the chest. The current inbound
    -- holder waits outside while the orphan uses the lower outbound lane.
@@ -2193,8 +2198,14 @@ local function onMessage(id,m)
    for n,v in pairs(S.dockLeases or{})do assert(v.id~=id,"Conflicting evacuation dock lease")end
    for n,v in pairs(S.returnLeases)do if v.id==id then assert(n==slot and v.serial==serial and v.yield,"Conflicting evacuation lane")end end
    S.yieldReturned=S.yieldReturned or{};S.yieldReturned[id]=nil
-   S.returnLeases[slot]={id=id,serial=serial,yield=true};persist()
-   reply(id,{kind="lease_reply",serial=serial,status="YIELD",detail="Clear orphaned dock without touching chest",dock={slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z,layout=16,handoff=true}});return
+   -- Only one broad low-depot rescue may be granted at a time.
+   local old=ret and ret.yield and ret.id==id and ret
+   low=old and old.lowRescue or (not old and low and not samePos(q,d.pos)) or false
+   if low then for _,r in pairs(S.returnLeases)do
+    if r.lowRescue and r.id~=id then reply(id,{kind="lease_reply",serial=serial,status="WAIT",detail="Another Turtle clearing depot"});return end
+   end end
+   S.returnLeases[slot]={id=id,serial=serial,yield=true,lowRescue=low or nil};persist()
+   reply(id,{kind="lease_reply",serial=serial,status="YIELD",lowRescue=low or nil,detail="Clear orphaned dock without touching chest",dock={slot=slot,x=d.pos.x,y=d.pos.y,z=d.pos.z,layout=16,handoff=true}});return
   end
  end
  if S.active and earlyEnabled()and p.kind=="BUILD"and m.kind=="release"and m.early and handoffEnabled()and not S.earlyFlights[id]then

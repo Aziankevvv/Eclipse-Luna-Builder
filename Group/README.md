@@ -657,3 +657,16 @@ reported, and individual cargo counts in worker details.
 The Pocket remote from the earlier load-meter release remains compatible. If
 it has not yet been installed, update it once to see the percentage display;
 its saved pairing is preserved.
+
+### Depot obstacle recovery
+
+The 64-worker fleet keeps its original long-distance flight routes. A blocked
+dock departure can use the rear of its assigned chest column, and a blocked
+parking descent can search the immediate side aisle. A legacy worker stranded
+near the depot without its own valid dock admission may receive an exclusive
+low-depot evacuation grant, retaining cargo until it reaches its assigned
+park. Other workers' dock reservations and staged materials remain intact.
+The detours use bounded, physically checked movement only: no mining, no
+attacking, no resetting progress. If no free route is available, the worker
+waits and retries rather than forcing its way through. GPS, fuel and loaded
+chunks are still required. Update host and workers; the Pocket is unchanged.
