@@ -1,5 +1,5 @@
 sleep(5)
 while true do
- shell.run("luna_group_host","run")
+ shell.run("luna_fleet_host","run")
  sleep(10)
 end
